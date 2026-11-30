@@ -73,6 +73,9 @@ namespace Mgt.Lit.WebFront.Models.SalesOrder
         public List<T> Items { get; set; } = new();
         public int TotalItems { get; set; }
         public List<string> AvailableMonths { get; set; } = new();
+
+        /// <summary>Sales Report: วัสดุที่แปลงเป็น KG ไม่ได้ (ไม่ถูกนับในยอด KG)</summary>
+        public List<string> UnconvertedMaterials { get; set; } = new();
     }
 
     public sealed class StockRequirementResponse

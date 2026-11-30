@@ -9,7 +9,6 @@
 @using Mgt.Lit.WebFront.Components.Layout.MainLay
 @using Mgt.Lit.WebFront.Services
 @inject ISalesByTransactionService SbtService
-@inject INofReportService NofReportService
 @inject Mgt.Lit.WebFront.Auth.AuthState AuthState
 @inject NavigationManager Nav
 @inject Mgt.Lit.WebFront.Services.UiState UiState
@@ -43,27 +42,17 @@
                 }
             </div>
 
-            @* ช่องค้นหาแบบเดียวกับ Product Group ของ Sales Report (พิมพ์ ≥ 2 ตัวอักษร แล้วเลือกจากรายการ) *@
+            @* Dropdown list — รายการจากข้อมูล MGT ตามสิทธิ์ของผู้ใช้ (API options) *@
             <div class="sbt-f-select">
-                <SbtAutoComplete @ref="pgBox"
-                                 Label="Product Group"
-                                 Placeholder="Choose Product Group"
-                                 Search="SearchProductGroups"
-                                 FreeTextFirstToken="true" />
+                <SbtDropdown @ref="pgBox" Label="Product Group" Items="options.ProductGroups" AllText="@T("All")" />
             </div>
 
             <div class="sbt-f-select">
-                <SbtAutoComplete @ref="txBox"
-                                 Label="@T("SalespersonTx")"
-                                 Placeholder="@T("ChooseSalesperson")"
-                                 Search="SearchSalespersons" />
+                <SbtDropdown @ref="txBox" Label="@T("SalespersonTx")" Items="options.Salespersons" AllText="@T("All")" />
             </div>
 
             <div class="sbt-f-select">
-                <SbtAutoComplete @ref="ownerBox"
-                                 Label="@T("CurrentOwner")"
-                                 Placeholder="@T("ChooseSalesperson")"
-                                 Search="SearchOwners" />
+                <SbtDropdown @ref="ownerBox" Label="@T("CurrentOwner")" Items="options.CurrentOwners" AllText="@T("All")" />
             </div>
 
             <div class="sbt-f-run">
@@ -403,9 +392,9 @@
     private string selectedProductGroup = "";
     private string selectedTx = "";
     private string selectedOwner = "";
-    private SbtAutoComplete? pgBox;
-    private SbtAutoComplete? txBox;
-    private SbtAutoComplete? ownerBox;
+    private SbtDropdown? pgBox;
+    private SbtDropdown? txBox;
+    private SbtDropdown? ownerBox;
 
     private DateTime? DateFrom;
     private DateTime? DateTo;
@@ -534,10 +523,7 @@
     {
         dateRangeError = null;
 
-        // อ่านค่าจากช่องค้นหา ณ ตอนกด Run (drill down / เปลี่ยนหน้า / export ใช้ค่าชุดนี้)
-        pgBox?.Commit();
-        txBox?.Commit();
-        ownerBox?.Commit();
+        // อ่านค่าจาก dropdown ณ ตอนกด Run (drill down / เปลี่ยนหน้า / export ใช้ค่าชุดนี้)
         selectedProductGroup = pgBox?.CurrentValue ?? "";
         selectedTx = txBox?.CurrentValue ?? "";
         selectedOwner = ownerBox?.CurrentValue ?? "";
@@ -604,38 +590,6 @@
         txnPage++;
         await LoadAsync();
     }
-
-    // ── Autocomplete sources ───────────────────────────────────────────────────
-
-    /// <summary>Product Group — ใช้ API เดียวกับช่อง Product Group ของ Sales Report</summary>
-    private async Task<List<SbtAutoComplete.AutoItem>> SearchProductGroups(string keyword, CancellationToken ct)
-    {
-        try
-        {
-            var list = await NofReportService.SearchProductGroupAsync(keyword);
-            return list.Select(x => new SbtAutoComplete.AutoItem(x.Code, x.Name)).ToList();
-        }
-        catch (UnauthorizedAccessException)
-        {
-            Nav.NavigateTo("/", replace: true);
-            return new();
-        }
-    }
-
-    private Task<List<SbtAutoComplete.AutoItem>> SearchSalespersons(string keyword, CancellationToken ct) =>
-        Task.FromResult(FilterNames(options.Salespersons, keyword));
-
-    private Task<List<SbtAutoComplete.AutoItem>> SearchOwners(string keyword, CancellationToken ct) =>
-        Task.FromResult(FilterNames(options.CurrentOwners, keyword));
-
-    private static List<SbtAutoComplete.AutoItem> FilterNames(List<string> source, string keyword) =>
-        source
-            .Where(n => n.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(n => n.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-            .ThenBy(n => n)
-            .Take(50)
-            .Select(n => new SbtAutoComplete.AutoItem(n, null))
-            .ToList();
 
     private TReq Fill<TReq>(TReq req) where TReq : SbtFilter
     {

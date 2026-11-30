@@ -1,0 +1,102 @@
+﻿@namespace Mgt.Lit.WebFront.Pages
+
+@* Dropdown list (Sales by Transaction filters) — กดแล้วแสดงรายการทั้งหมด, มีช่องกรองในรายการ, "All" = ไม่กรอง *@
+<label class="modern-label">@Label</label>
+<div class="sbt-dd">
+    <button type="button" class="form-control modern-input sbt-dd-toggle @(open ? "open" : "")" @onclick="Toggle">
+        <span class="sbt-dd-text @(selected == null ? "is-all" : "")">@(selected ?? AllText)</span>
+        <i class="bi bi-chevron-down sbt-dd-caret"></i>
+    </button>
+
+    @if (open)
+    {
+        @* พื้นหลังโปร่งใส — คลิกนอกรายการเพื่อปิด *@
+        <div class="sbt-dd-backdrop" @onclick="Close"></div>
+
+        <div class="autocomplete-dropdown-card sbt-dd-card">
+            @if (Items.Count > 8)
+            {
+                <div class="sbt-dd-search">
+                    <input class="form-control form-control-sm"
+                           placeholder="Search..."
+                           value="@filter"
+                           @oninput="e => filter = e.Value?.ToString() ?? string.Empty" />
+                </div>
+            }
+
+            <div class="autocomplete-row @(selected == null ? "active" : "")" @onclick="() => Select(null)">
+                <div class="code">@AllText</div>
+            </div>
+
+            @foreach (var item in FilteredItems)
+            {
+                <div class="autocomplete-row @(item == selected ? "active" : "")" @onclick="() => Select(item)">
+                    <div class="code">@item</div>
+                </div>
+            }
+
+            @if (!FilteredItems.Any())
+            {
+                <div class="sbt-dd-empty">No matches</div>
+            }
+        </div>
+    }
+</div>
+
+<style>
+    .sbt-dd { position: relative; }
+    .sbt-dd-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        text-align: left;
+        cursor: pointer;
+        background: #fff;
+    }
+    .sbt-dd-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sbt-dd-text.is-all { color: #6b7280; }   /* ไม่ใช้ชื่อ "placeholder" — ชนกับ class ของ Bootstrap */
+    .sbt-dd-caret { font-size: .8rem; color: #6b7280; transition: transform .15s; }
+    .sbt-dd-toggle.open .sbt-dd-caret { transform: rotate(180deg); }
+    .sbt-dd-backdrop { position: fixed; inset: 0; z-index: 1040; }
+    .sbt-dd-card { z-index: 1050; min-width: 100%; max-width: 360px; max-height: 320px; }
+    .sbt-dd-search { position: sticky; top: 0; background: #fff; padding: 8px 10px; border-bottom: 1px solid #eef2ef; z-index: 1; }
+    .sbt-dd-card .autocomplete-row { padding: 9px 16px; }
+    .sbt-dd-card .autocomplete-row .code { font-weight: 500; }
+    .sbt-dd-card .autocomplete-row.active { background: #e8f5e9; }
+    .sbt-dd-card .autocomplete-row.active .code { color: #2e7d32; font-weight: 700; }
+    .sbt-dd-empty { padding: 10px 16px; color: #9ca3af; font-size: .85rem; }
+</style>
+
+@code {
+    [Parameter] public string Label { get; set; } = "";
+    [Parameter] public List<string> Items { get; set; } = new();
+    [Parameter] public string AllText { get; set; } = "All";
+
+    private bool open;
+    private string filter = "";
+    private string? selected;
+
+    /// <summary>ค่าที่ใช้กรองตอนกด Run (null = All)</summary>
+    public string? CurrentValue => selected;
+
+    private IEnumerable<string> FilteredItems =>
+        string.IsNullOrWhiteSpace(filter)
+            ? Items
+            : Items.Where(i => i.Contains(filter.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private void Toggle()
+    {
+        open = !open;
+        filter = "";
+    }
+
+    private void Close() => open = false;
+
+    private void Select(string? item)
+    {
+        selected = item;
+        open = false;
+        filter = "";
+    }
+}

@@ -195,6 +195,15 @@
         </div>
     </div>
 
+    @* --- วัสดุที่แปลงเป็น KG ไม่ได้ (ไม่ถูกนับในยอด KG) --- *@
+    @if (unconvertedMaterials.Any() && pagedItems.Any())
+    {
+        <div class="small mt-3" style="color:#92400e;">
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            @($"{unconvertedMaterials.Count} material(s) have no KG conversion (missing weight / unit data) and are not included in the KG totals: {string.Join(", ", unconvertedMaterials.Take(15))}{(unconvertedMaterials.Count > 15 ? " …" : "")}")
+        </div>
+    }
+
     @* --- Export Button --- *@
     <div class="d-flex justify-content-end mt-4">
         <button class="btn btn-export-pill shadow-sm"
@@ -282,6 +291,7 @@
     private bool isLoading;
     private bool _isDisposed;
     private List<string> _monthColumns = new();
+    private List<string> unconvertedMaterials = new();
     private IJSObjectReference? _jsModule;
     private DotNetObjectReference<NofReport>? _dotNetRef;
     private CancellationTokenSource? _materialCts;
@@ -592,6 +602,9 @@
 
             pagedItems = result.Items ?? new();
             totalItems = result.TotalItems;
+            unconvertedMaterials = currentPage == 1
+                ? result.UnconvertedMaterials
+                : unconvertedMaterials.Union(result.UnconvertedMaterials).OrderBy(m => m).ToList();
             totalPages = Math.Max(1, (int)Math.Ceiling((double)totalItems / pageSize));
 
             // ✅ ใช้ AvailableMonths จาก API — ครบทุกเดือนทุกหน้าตั้งแต่แรก

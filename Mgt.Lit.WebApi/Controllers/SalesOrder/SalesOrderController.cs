@@ -1270,7 +1270,9 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                 return Forbid();
 
             // ── Base query ────────────────────────────────────────────────────────────
-            var query = _context.View_MGT_GLC_ALL_Sales
+            // ★ ข้อมูล MGT อย่างเดียว (MGT_Sale) — ไม่รวม GLC_Sales
+            //   (เดิมใช้ View_MGT_GLC_ALL_Sales ซึ่ง UNION ALL ข้อมูล GLC เข้ามาด้วย)
+            var query = _context.MGT_Sale
                 .AsNoTracking()
                 .Where(x => x.ProductGroup != null && x.ProductGroup != "");
 
@@ -1291,7 +1293,7 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                 query = query.Where(x => x.BillingDocumentDate < to);
             }
 
-            query = ApplySalesPermission(query, permission);
+            query = ApplySalesReportPermission(query, permission);   // สิทธิ์แบบเดียวกับ Comprehensive Report (MGT_Sale)
 
             // ── Step 1: count + availableMonths (ก่อน pagination) ────────────────────
             var totalCount = await query.CountAsync();
@@ -1320,7 +1322,7 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                     x.BillingDocument,
                     x.BillingDocumentDate,
                     x.SoldToParty,
-                    x.SoldToName,
+                    SoldToName = x.SoldtoName,
                     x.Material,
                     x.MaterialName,
                     x.ProductGroup,
@@ -1329,40 +1331,20 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                     x.NetAmount,
                     x.CostAmount,
                     x.GrossProfit,
-                    x.SalesEmployeeID
+                    SalesEmployeeID = x.SalesEmployeeBP
                 })
                 .ToListAsync();
 
-            // ── Step 3: NetWeight ──────────────────────────────────────────────────────
-            var materialCodes = salesItems
-                .Where(x => x.Material != null)
-                .Select(x => x.Material!)
-                .Distinct()
-                .ToList();
-
-            var weightDict = new Dictionary<string, decimal?>();
-
-            if (materialCodes.Any())
-            {
-                var weights = await _context.Ms_Product
-    .AsNoTracking()
-    .Where(x => x.Product != null && materialCodes.Contains(x.Product))
-    .Select(x => new { x.Product, x.NetWeight })
-    .ToListAsync();
-
-                weightDict = weights
-                    .GroupBy(x => x.Product!)     // 1 product = 1 ค่า ไม่มีทางซ้ำ
-                    .ToDictionary(g => g.Key,
-                        g => decimal.TryParse(g.First().NetWeight,
-                             System.Globalization.NumberStyles.Any,
-                             System.Globalization.CultureInfo.InvariantCulture,
-                             out var w) ? (decimal?)w : null);
-            }
+            // ── Step 3: แปลงหน่วยเป็น KG — วิธีเดียวกับ Comprehensive Report ─────────────
+            //    1) Unit เป็นหน่วยน้ำหนักอยู่แล้ว  2) Ms_ProductUnitsOfMeasure (Unit → Base Unit / หน่วยน้ำหนัก)
+            //    3) Ms_Product.NetWeight × จำนวน Base Unit   (รหัสหน่วย ISO เช่น BG = BAG ของ SAP)
+            //    แปลงไม่ได้ → QuantityKG = null (ไม่ประมาณ, ไม่เอาจำนวนหน่วยเดิมมาแทน)
+            var kgPerUnit = await BuildKgPerUnitResolverAsync(salesItems.Select(x => x.Material));
 
             // ── Step 4: map ───────────────────────────────────────────────────────────
             var items = salesItems.Select(x =>
             {
-                weightDict.TryGetValue(x.Material ?? "", out var netWeight);
+                var kg = kgPerUnit(x.Material, x.Unit);
 
                 return new NofReportResponseDto
                 {
@@ -1373,16 +1355,16 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                     Material = x.Material,
                     MaterialName = x.MaterialName,
                     ProductGroup = x.ProductGroup,
-                    Quantity = x.Quantity,
+                    Quantity = (decimal?)x.Quantity,
                     Unit = x.Unit,
                     NetAmount = x.NetAmount,
                     CostAmount = x.CostAmount,
                     GrossProfit = x.GrossProfit,
                     SalesEmployeeID = x.SalesEmployeeID,
-                    NetWeight = netWeight,
-                    QuantityKG = (x.Quantity.HasValue && netWeight.HasValue)
-                        ? x.Quantity.Value * netWeight.Value
-                        : (decimal?)null
+                    NetWeight = kg.HasValue ? (decimal?)kg.Value : null,   // KG ต่อ 1 หน่วยขาย
+                    QuantityKG = (x.Quantity.HasValue && kg.HasValue)
+                        ? (decimal?)Math.Round(x.Quantity.Value * kg.Value, 4)
+                        : null
                 };
             }).ToList();
 
@@ -1526,7 +1508,8 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
 
             _context.Database.SetCommandTimeout(60);
 
-            var query = _context.View_MGT_GLC_ALL_Sales
+            // ★ MGT อย่างเดียว (MGT_Sale) ให้ตรงกับข้อมูลของ Sales Report
+            var query = _context.MGT_Sale
                 .AsNoTracking()
                 .Where(x => x.ProductGroup != null && x.ProductGroup != "");
 
@@ -4071,6 +4054,147 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                 pageSize = request.PageSize,
                 items
             });
+        }
+
+        /// <summary>
+        /// KG ต่อ 1 หน่วยขาย ต่อ (Material, Unit) — ใช้เฉพาะข้อมูลจริง ไม่ประมาณ:
+        ///   1) Unit เป็นหน่วยน้ำหนักอยู่แล้ว (KG / G / TO / LB)
+        ///   2) Ms_ProductUnitsOfMeasure: Unit → Base Unit (Numerator/Denominator) แล้ว Base Unit เป็นหน่วยน้ำหนัก
+        ///      หรือมี Alternative Unit ที่เป็นหน่วยน้ำหนัก (เช่น KG / MT)
+        ///   3) Ms_Product.NetWeight × จำนวน Base Unit — เฉพาะเมื่อรู้อัตราแปลงหน่วยขาย → Base Unit
+        /// รหัสหน่วยใน MGT_Sale เป็นรหัส ISO (เช่น BG) ส่วน Ms_ProductUnitsOfMeasure เป็นรหัสของ SAP (เช่น BAG)
+        /// → จับคู่ผ่าน unitAliases (เฉพาะคู่ที่ยืนยันแล้วว่าเป็นหน่วยเดียวกัน)
+        /// แปลงไม่ได้ → null (หน้าจอแสดงในคำเตือน ไม่นับในยอด KG)
+        /// </summary>
+        private async Task<Func<string?, string?, double?>> BuildKgPerUnitResolverAsync(IEnumerable<string?> materials)
+        {
+            var materialList = materials
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Select(m => m!.Trim())
+                .Distinct()
+                .ToList();
+
+            var uomLookup = (await _context.Ms_ProductUnitsOfMeasure
+                    .AsNoTracking()
+                    .Where(u => u.Product != null && materialList.Contains(u.Product))
+                    .Select(u => new { u.Product, u.AlternativeUnit, u.QuantityNumerator, u.QuantityDenominator, u.BaseUnit })
+                    .ToListAsync())
+                .ToLookup(u => u.Product!.Trim(), StringComparer.OrdinalIgnoreCase);
+
+            var productDict = (await _context.Ms_Product
+                    .AsNoTracking()
+                    .Where(p => p.Product != null && materialList.Contains(p.Product))
+                    .Select(p => new { p.Product, p.NetWeight, p.WeightUnit, p.BaseUnit })
+                    .ToListAsync())
+                .GroupBy(p => p.Product.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            static string NormUnit(string? u) => (u ?? "").Trim().ToUpperInvariant();
+
+            static double? WeightUnitToKg(string u) => u switch
+            {
+                "KG" or "KGM" => 1.0,
+                "G" or "GRM" => 0.001,
+                "TO" or "TON" or "MT" or "TNE" => 1000.0,
+                "LB" or "LBR" => 0.45359237,
+                _ => null
+            };
+
+            // รหัสหน่วยเดียวกันที่เขียนต่างกัน (MGT_Sale = ISO, Ms_ProductUnitsOfMeasure = รหัสภายในของ SAP)
+            // ✅ ยืนยันจากข้อมูลแล้ว: BG ↔ BAG, ACT ↔ AU — เพิ่มคู่ใหม่เมื่อยืนยันแล้วเท่านั้น
+            var unitAliases = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["BG"] = new[] { "BAG" },
+                ["BAG"] = new[] { "BG" },
+                ["ACT"] = new[] { "AU" },
+                ["AU"] = new[] { "ACT" },
+            };
+
+            IEnumerable<string> UnitCandidates(string unitCode) =>
+                unitAliases.TryGetValue(unitCode, out var alts)
+                    ? new[] { unitCode }.Concat(alts)
+                    : new[] { unitCode };
+
+            var cache = new Dictionary<string, double?>(StringComparer.OrdinalIgnoreCase);
+
+            return (material, unit) =>
+            {
+                var u = NormUnit(unit);
+                if (u.Length == 0) return null;
+
+                // 1) หน่วยน้ำหนักอยู่แล้ว
+                var direct = WeightUnitToKg(u);
+                if (direct.HasValue) return direct;
+
+                var mat = (material ?? "").Trim();
+                if (mat.Length == 0) return null;
+
+                var cacheKey = $"{mat}|{u}";
+                if (cache.TryGetValue(cacheKey, out var cachedKg)) return cachedKg;
+
+                double? resultKg = null;
+                var rows = uomLookup[mat].ToList();
+                productDict.TryGetValue(mat, out var prd);
+
+                var baseUnit = NormUnit(rows.Select(r => r.BaseUnit).FirstOrDefault(b => !string.IsNullOrWhiteSpace(b)));
+                if (baseUnit.Length == 0)
+                    baseUnit = NormUnit(prd?.BaseUnit);
+
+                // จำนวน Base Unit ต่อ 1 หน่วยที่ระบุ (SAP: 1 AltUnit = Numerator/Denominator BaseUnit)
+                double? BasePer(string altUnit)
+                {
+                    if (baseUnit.Length > 0 && altUnit == baseUnit) return 1.0;
+                    var r = rows.FirstOrDefault(x => NormUnit(x.AlternativeUnit) == altUnit);
+                    return r != null && r.QuantityNumerator > 0 && r.QuantityDenominator > 0
+                        ? r.QuantityNumerator / r.QuantityDenominator
+                        : null;
+                }
+
+                // ลองรหัสหน่วยเดิมก่อน แล้วค่อยรหัสที่เป็นหน่วยเดียวกัน (เช่น BG → BAG)
+                double? basePerUnit = null;
+                foreach (var candidate in UnitCandidates(u))
+                {
+                    basePerUnit = BasePer(candidate);
+                    if (basePerUnit.HasValue) break;
+                }
+
+                if (basePerUnit.HasValue)
+                {
+                    // 2a) Base Unit เป็นหน่วยน้ำหนัก
+                    var baseKg = WeightUnitToKg(baseUnit);
+                    if (baseKg.HasValue)
+                        resultKg = basePerUnit.Value * baseKg.Value;
+
+                    // 2b) มี Alternative Unit ที่เป็นหน่วยน้ำหนัก เช่น KG / MT
+                    if (!resultKg.HasValue)
+                    {
+                        foreach (var r in rows)
+                        {
+                            var wKg = WeightUnitToKg(NormUnit(r.AlternativeUnit));
+                            if (wKg.HasValue && r.QuantityNumerator > 0 && r.QuantityDenominator > 0)
+                            {
+                                var basePerWeightUnit = r.QuantityNumerator!.Value / r.QuantityDenominator!.Value;
+                                resultKg = basePerUnit.Value / basePerWeightUnit * wKg.Value;
+                                break;
+                            }
+                        }
+                    }
+
+                    // 3) Net Weight ต่อ Base Unit จาก Ms_Product
+                    if (!resultKg.HasValue && prd != null &&
+                        decimal.TryParse(prd.NetWeight, System.Globalization.NumberStyles.Any,
+                            System.Globalization.CultureInfo.InvariantCulture, out var nw) && nw > 0)
+                    {
+                        var wUnitKg = WeightUnitToKg(NormUnit(string.IsNullOrWhiteSpace(prd.WeightUnit) ? "KG" : prd.WeightUnit));
+                        if (wUnitKg.HasValue)
+                            resultKg = basePerUnit.Value * (double)nw * wUnitKg.Value;
+                    }
+                }
+
+                if (resultKg is <= 0) resultKg = null;
+                cache[cacheKey] = resultKg;
+                return resultKg;
+            };
         }
 
         private IQueryable<MGT_Sale> ApplySalesReportPermission(

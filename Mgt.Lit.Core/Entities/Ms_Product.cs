@@ -14,6 +14,7 @@ namespace Mgt.Lit.Core.Entities
         public string? NetWeight { get; set; } // ← nvarchar
         public double? GrossWeight { get; set; } // ← float
         public string? WeightUnit { get; set; } // ← nvarchar
+        public string? BaseUnit { get; set; }   // ← nvarchar (ซิงก์จาก SAP โดย MGT_INTERFACE_DW)
 
         [System.ComponentModel.DataAnnotations.Schema.NotMapped]
         public decimal? NetWeightDecimal =>

@@ -45,6 +45,9 @@ public sealed class NofReportService : INofReportService
         var apiResult = await ReadResponseAsync<NofApiPagedResponse>(response, cancellationToken)
                         ?? new NofApiPagedResponse();
 
+        // วัสดุที่แปลงเป็น KG ไม่ได้ (ไม่มีข้อมูลน้ำหนัก/หน่วย) — ไม่นำมารวมในยอด KG และแจ้งเตือนบนหน้าจอ
+        var unconverted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         // จัด group items → MonthlyQty dict
         var rows = apiResult.Items?
             .GroupBy(x => new { x.Material, x.MaterialName, x.SoldToParty, x.SoldToName })
@@ -56,13 +59,17 @@ public sealed class NofReportService : INofReportService
                 {
                     if (item.BillingDocumentDate.HasValue)
                     {
-                        var key = item.BillingDocumentDate.Value.ToString("yyyy/MM");
-                        Console.WriteLine($"[DEBUG] key={key}, QuantityKG={item.QuantityKG}, Quantity={item.Quantity}");
-                        monthlyQty.TryGetValue(key, out var existing);
+                        // ✅ ใช้ QuantityKG เท่านั้น — แปลงไม่ได้ไม่เอาจำนวนหน่วยเดิม (PC/DR ฯลฯ) มารวมเป็น KG
+                        if (!item.QuantityKG.HasValue)
+                        {
+                            if ((item.Quantity ?? 0) != 0)
+                                unconverted.Add(string.IsNullOrWhiteSpace(item.Material) ? "(no material)" : item.Material.Trim());
+                            continue;
+                        }
 
-                        // ✅ เปลี่ยนจาก Quantity → QuantityKG
-                        var value = item.QuantityKG ?? item.Quantity ?? 0;
-                        monthlyQty[key] = existing + value;
+                        var key = item.BillingDocumentDate.Value.ToString("yyyy/MM");
+                        monthlyQty.TryGetValue(key, out var existing);
+                        monthlyQty[key] = existing + item.QuantityKG.Value;
                     }
                 }
 
@@ -81,7 +88,8 @@ public sealed class NofReportService : INofReportService
         {
             Items = rows,
             TotalItems = apiResult.TotalCount,
-            AvailableMonths = apiResult.AvailableMonths ?? new()
+            AvailableMonths = apiResult.AvailableMonths ?? new(),
+            UnconvertedMaterials = unconverted.OrderBy(m => m).ToList()
         };
     }
 
