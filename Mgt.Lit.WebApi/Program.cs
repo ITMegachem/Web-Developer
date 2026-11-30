@@ -153,7 +153,10 @@ builder.Services.AddCors(options =>
         policy
             .WithOrigins(
                 "https://localhost:7092",
-                "https://onereport.megachem.co.th"
+                "https://onereport.megachem.co.th",
+                // DEV (180.180.218.21)
+                "https://dashboarddev.megachem.co.th",
+                "http://dashboarddev.megachem.co.th"
             )
             .AllowAnyHeader()
             .AllowAnyMethod()
@@ -183,5 +186,15 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+
+// Health check — ใช้ยืนยันว่าแอปรันจริง (ไม่ต้องมี token)
+// ถ้าเปิด / แล้วได้ "API OK" = แอปมีชีวิต / ถ้าได้หน้า 500 ของ IIS = แอปยังไม่ได้สตาร์ท
+app.MapGet("/", () => Results.Text("API OK")).AllowAnonymous();
+app.MapGet("/health", () => Results.Json(new
+{
+    status = "ok",
+    env = app.Environment.EnvironmentName,
+    utc = DateTime.UtcNow
+})).AllowAnonymous();
 
 app.Run();
