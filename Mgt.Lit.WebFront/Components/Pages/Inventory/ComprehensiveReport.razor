@@ -237,8 +237,20 @@
                                         <span class="text-muted">-</span>
                                     }
                                 </td>
-                                <td class="text-end fw-bold" style="color:#0a58ca; white-space:nowrap">
-                                    @r.LastPrice_PerKG?.ToString("N2")
+                                <td class="text-end fw-bold" style="color:#0a58ca; white-space:nowrap"
+                                    title="@(r.PricePerKG.HasValue ? $"Net Amount ÷ {r.QuantityKG:N2} KG" : "แปลงหน่วยเป็น KG ไม่ได้")">
+                                    @if (r.PricePerKG.HasValue)
+                                    {
+                                        <span>@r.PricePerKG.Value.ToString("N2")</span>
+                                        if (!string.IsNullOrEmpty(r.PricePerKGCurrency) && r.PricePerKGCurrency != "THB")
+                                        {
+                                            <small class="text-muted ms-1">@r.PricePerKGCurrency</small>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">-</span>
+                                    }
                                 </td>
 
                                 <td style="max-width:120px; overflow:hidden; text-overflow:ellipsis;
@@ -601,18 +613,22 @@
 
             _jsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/site.js");
 
+            const string FmtInt = "#,##0";      // = ToString("N0") บนหน้าจอ
+            const string Fmt2 = "#,##0.00";     // = ToString("N2")
+            const string FmtPct = "#,##0.0";    // = ToString("N1") ของ GP %
+
             using var wb = new XLWorkbook();
             var ws = wb.Worksheets.Add("ComprehensiveReport");
 
             var headers = new[]
             {
                 "Billing Doc", "Billing Date", "Delivery Date",
-                 "Customer Code","Customer Name", "Material Group","Currency",
+                "Customer Code", "Customer Name", "Customer Group", "Currency",
                 "Ref SD Doc", "Sales Group", "Material", "Material Name",
-                "Customer Group", "Sales Employee",
+                "Suppliers Group", "Sales Employee",
                 "Sold-to Name", "Sold-to Address",
                 "Net Amount", "Cost Amount", "Gross Profit","GP %",
-                "Quantity", "Unit",
+                "Quantity", "Unit", "Quantity (KG)", "Price/KG",
                 "Last Sale Date", "Last Price/Pack", "Last Price/KG",
                 "Cost/Pack", "Cost/KG"
             };
@@ -629,8 +645,8 @@
             {
                 int col = 1;
                 ws.Cell(row, col++).Value = r.BillingDocument ?? "";
-                ws.Cell(row, col++).Value = r.BillingDocumentDate?.ToString("dd/MM/yyyy") ?? "";
-                ws.Cell(row, col++).Value = r.DeliveryDate?.ToString("dd/MM/yyyy") ?? "";
+                SetDate(ws.Cell(row, col++), r.BillingDocumentDate);
+                SetDate(ws.Cell(row, col++), r.DeliveryDate);
                 ws.Cell(row, col++).Value = r.SoldToParty ?? "";
                 ws.Cell(row, col++).Value = r.CustomerFullName ?? "";
                 ws.Cell(row, col++).Value = r.CustomerGroup ?? "";
@@ -643,21 +659,40 @@
                 ws.Cell(row, col++).Value = r.SalesEmployeeBP ?? "";
                 ws.Cell(row, col++).Value = r.SoldToName ?? "";
                 ws.Cell(row, col++).Value = r.SoldToAddress ?? "";
-                ws.Cell(row, col++).Value = (double)(r.NetAmount ?? 0);
-                ws.Cell(row, col++).Value = (double)(r.CostAmount ?? 0);
-                ws.Cell(row, col++).Value = (double)(r.GrossProfit ?? 0);
-                ws.Cell(row, col++).Value = (double)(r.GrossMarginPct ?? 0);
-                ws.Cell(row, col++).Value = r.Quantity ?? 0;
+                SetNumber(ws.Cell(row, col++), (double?)r.NetAmount, FmtInt);
+                SetNumber(ws.Cell(row, col++), (double?)r.CostAmount, FmtInt);
+                SetNumber(ws.Cell(row, col++), (double?)r.GrossProfit, FmtInt);
+                SetNumber(ws.Cell(row, col++), r.GrossMarginPct, FmtPct);
+                SetNumber(ws.Cell(row, col++), r.Quantity, FmtInt);
                 ws.Cell(row, col++).Value = r.Unit ?? "";
-                ws.Cell(row, col++).Value = r.LastSaleDate?.ToString("dd/MM/yyyy") ?? "";
-                ws.Cell(row, col++).Value = r.LastPricePerPack ?? 0;
-                ws.Cell(row, col++).Value = r.LastPrice_PerKG ?? 0;
-                ws.Cell(row, col++).Value = r.CostPerPack ?? 0;
-                ws.Cell(row, col++).Value = r.CostPerKG ?? 0;
+                SetNumber(ws.Cell(row, col++), r.QuantityKG, Fmt2);
+                SetNumber(ws.Cell(row, col++), r.PricePerKG, Fmt2);
+                SetDate(ws.Cell(row, col++), r.LastSaleDate);
+                SetNumber(ws.Cell(row, col++), r.LastPricePerPack, Fmt2);
+                SetNumber(ws.Cell(row, col++), r.LastPrice_PerKG, Fmt2);
+                SetNumber(ws.Cell(row, col++), r.CostPerPack, Fmt2);
+                SetNumber(ws.Cell(row, col++), r.CostPerKG, Fmt2);
                 row++;
             }
 
             ws.Columns().AdjustToContents();
+
+            // ── รูปแบบเดียวกับตารางบนหน้าจอ ──────────────────────────────────────
+            //    ค่าในเซลล์ยังเป็นตัวเลขเต็ม (ไม่ปัด) — ปัดแค่การแสดงผลให้ตรงกับตาราง
+            //    ค่าที่ตารางแสดง "-" (ไม่มีข้อมูล / ไม่มีสิทธิ์ดู) → เว้นว่าง ไม่ใส่ 0
+            static void SetNumber(IXLCell cell, double? value, string format)
+            {
+                if (!value.HasValue) return;
+                cell.Value = value.Value;
+                cell.Style.NumberFormat.Format = format;
+            }
+
+            static void SetDate(IXLCell cell, DateTime? value)
+            {
+                if (!value.HasValue) return;
+                cell.Value = value.Value.Date;
+                cell.Style.DateFormat.Format = "dd/MM/yyyy";
+            }
 
             using var ms = new MemoryStream();
             wb.SaveAs(ms);

@@ -91,6 +91,59 @@ public sealed class StockService
         return await ReadResponseAsync<List<MaterialConsumptionDto>>(response, cancellationToken);
     }
 
+    // ── MD04 popup: รายละเอียด Sales Order / Purchase Order (Header + Item) — ดึงสดจาก SAP ผ่าน API ──
+    public async Task<Mgt.Lit.Core.DTOs.Md04.SalesOrderDetailDto?> GetMd04SalesOrderAsync(
+        string document,
+        CancellationToken cancellationToken = default)
+    {
+        using var request = CreateAuthorizedPost(
+            "api/Md04Document/sales-order",
+            new Mgt.Lit.Core.DTOs.Md04.Md04DocumentRequest { Document = document });
+
+        using var response = await _http.SendAsync(request, cancellationToken);
+        return await ReadMd04ResponseAsync<Mgt.Lit.Core.DTOs.Md04.SalesOrderDetailDto>(response, cancellationToken);
+    }
+
+    public async Task<Mgt.Lit.Core.DTOs.Md04.PurchaseOrderDetailDto?> GetMd04PurchaseOrderAsync(
+        string document,
+        CancellationToken cancellationToken = default)
+    {
+        using var request = CreateAuthorizedPost(
+            "api/Md04Document/purchase-order",
+            new Mgt.Lit.Core.DTOs.Md04.Md04DocumentRequest { Document = document });
+
+        using var response = await _http.SendAsync(request, cancellationToken);
+        return await ReadMd04ResponseAsync<Mgt.Lit.Core.DTOs.Md04.PurchaseOrderDetailDto>(response, cancellationToken);
+    }
+
+    /// <summary>เหมือน ReadResponseAsync แต่ส่งข้อความ error จาก API (เช่น ไม่พบเอกสาร / SAP ช้า) ขึ้นไปแสดงใน popup</summary>
+    private static async Task<T?> ReadMd04ResponseAsync<T>(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            throw new UnauthorizedAccessException("Session expired. Please login again.");
+
+        if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("You do not have permission to view this document.");
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            string? message = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("message", out var m)) message = m.GetString();
+            }
+            catch (JsonException) { }
+
+            throw new InvalidOperationException(message ?? $"Unable to load document ({(int)response.StatusCode}).");
+        }
+
+        return await response.Content.ReadFromJsonAsync<T>(JsonOptions, cancellationToken);
+    }
+
     private HttpRequestMessage CreateAuthorizedPost<TRequest>(string url, TRequest body)
     {
         EnsureAuthenticated();
@@ -398,6 +451,10 @@ public sealed class StockService
 
         public string? MaterialGroup1Description { get; set; }  // ✅ เพิ่ม
         public double? GrossMarginPct { get; set; }  // ✅ เพิ่ม
+        // คำนวณเอง: PricePerKG = NetAmount ÷ QuantityKG (สกุลเงิน = TransactionCurrency)
+        public double? QuantityKG { get; set; }
+        public double? PricePerKG { get; set; }
+        public string? PricePerKGCurrency { get; set; }
     }
 
     public sealed class ComprehensiveReportResponse

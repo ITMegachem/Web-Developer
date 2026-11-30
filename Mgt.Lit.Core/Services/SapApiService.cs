@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Configuration;
+﻿using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -7,11 +8,13 @@ public class SapService
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _configuration;
+    private readonly IMemoryCache _cache;
 
-    public SapService(IConfiguration configuration, IHttpClientFactory httpClientFactory)
+    public SapService(IConfiguration configuration, IHttpClientFactory httpClientFactory, IMemoryCache cache)
     {
         _configuration = configuration;
         _httpClientFactory = httpClientFactory;
+        _cache = cache;
     }
 
     // Material Stock (On Hand Qty) — SAP standard API_MATERIAL_STOCK_SRV, entity A_MatlStkInAcctMod
@@ -1022,4 +1025,149 @@ GetSalesOrderItemsAsync(List<string> salesOrders)
         public string? Region { get; set; }
         public string? Country { get; set; }
     }
+    // ═══════════════════════════════════════════════════════════════════════════
+    // ★ (ชั่วคราว) ใช้เช็ก ShpgNt ของ PO ที่ถูก cancel — หน้า MD04 / StockMovement ★
+    //   ZC_MMI101 ยังไม่ตัด ShpgNt ของ PO item ที่มี Deletion Indicator → Dashboard เช็กเองแบบสด
+    //   config: SapConfig:InboundDelivery:{BaseUrl,AuthHeader}
+    //           SapConfig:PurchaseOrder:{BaseUrl,AuthHeader}
+    //   BaseUrl = ถึงชื่อ service เช่น .../API_INBOUND_DELIVERY_SRV;v=0002
+    //                                  .../API_PURCHASEORDER_PROCESS_SRV
+    //   เร็ว: ยิงเฉพาะเลขเอกสารของแถว ShpgNt, timeout 15 วิ, cache ผลรายเอกสาร 5 นาที
+    // ═══════════════════════════════════════════════════════════════════════════
+    public class InbDeliveryItemRef
+    {
+        public string DeliveryDocument { get; set; } = "";
+        public string DeliveryDocumentItem { get; set; } = "";
+        public string? Material { get; set; }
+        public string? PurchaseOrder { get; set; }        // ReferenceSDDocument
+        public string? PurchaseOrderItem { get; set; }    // ReferenceSDDocumentItem
+    }
+
+    public class PurchaseOrderItemStatus
+    {
+        public string PurchaseOrder { get; set; } = "";
+        public string PurchaseOrderItem { get; set; } = "";
+        public string? Material { get; set; }
+        public string? Plant { get; set; }
+        public string? DeletionCode { get; set; }         // L = ลบ/cancel, S = Block, ว่าง = ปกติ
+    }
+
+    public bool IsShpgNtCheckConfigured =>
+        !string.IsNullOrWhiteSpace(_configuration["SapConfig:InboundDelivery:BaseUrl"]) &&
+        !string.IsNullOrWhiteSpace(_configuration["SapConfig:InboundDelivery:AuthHeader"]) &&
+        !string.IsNullOrWhiteSpace(_configuration["SapConfig:PurchaseOrder:BaseUrl"]) &&
+        !string.IsNullOrWhiteSpace(_configuration["SapConfig:PurchaseOrder:AuthHeader"]);
+
+    private static readonly TimeSpan ShpgNtCacheDuration = TimeSpan.FromMinutes(5);
+
+    /// <summary>Inbound Delivery item ของเลขเอกสารที่ให้มา (เลขที่ไม่ใช่ Inbound Delivery จะไม่มีผลลัพธ์)</summary>
+    public async Task<List<InbDeliveryItemRef>> GetInboundDeliveryItemRefsAsync(
+        IEnumerable<string> deliveryDocuments, CancellationToken ct = default)
+    {
+        var rows = await GetODataV2ByDocumentsCachedAsync(
+            "SapConfig:InboundDelivery", "A_InbDeliveryItem", "DeliveryDocument", deliveryDocuments,
+            "DeliveryDocument,DeliveryDocumentItem,Material,ReferenceSDDocument,ReferenceSDDocumentItem", ct);
+
+        return rows.Select(e => new InbDeliveryItemRef
+        {
+            DeliveryDocument = SapJsonStr(e, "DeliveryDocument") ?? "",
+            DeliveryDocumentItem = SapJsonStr(e, "DeliveryDocumentItem") ?? "",
+            Material = SapJsonStr(e, "Material"),
+            PurchaseOrder = SapJsonStr(e, "ReferenceSDDocument"),
+            PurchaseOrderItem = SapJsonStr(e, "ReferenceSDDocumentItem")
+        }).ToList();
+    }
+
+    /// <summary>ทุก item ของ PO ที่ให้มา พร้อม Deletion Indicator (เลขที่ไม่ใช่ PO จะไม่มีผลลัพธ์)</summary>
+    public async Task<List<PurchaseOrderItemStatus>> GetPurchaseOrderItemStatusAsync(
+        IEnumerable<string> purchaseOrders, CancellationToken ct = default)
+    {
+        var rows = await GetODataV2ByDocumentsCachedAsync(
+            "SapConfig:PurchaseOrder", "A_PurchaseOrderItem", "PurchaseOrder", purchaseOrders,
+            "PurchaseOrder,PurchaseOrderItem,Material,Plant,PurchasingDocumentDeletionCode", ct);
+
+        return rows.Select(e => new PurchaseOrderItemStatus
+        {
+            PurchaseOrder = SapJsonStr(e, "PurchaseOrder") ?? "",
+            PurchaseOrderItem = SapJsonStr(e, "PurchaseOrderItem") ?? "",
+            Material = SapJsonStr(e, "Material"),
+            Plant = SapJsonStr(e, "Plant"),
+            DeletionCode = SapJsonStr(e, "PurchasingDocumentDeletionCode")
+        }).ToList();
+    }
+
+    private static string SapDocKey(string? v)
+    {
+        var s = (v ?? "").Trim().ToUpperInvariant();
+        return s.Length > 0 && s.All(char.IsDigit) ? s.TrimStart('0') : s;
+    }
+
+    /// <summary>GET OData V2 แบบ filter "field eq 'x' or ..." ทีละ 40 เลข พร้อม cache รายเอกสาร</summary>
+    private async Task<List<JsonElement>> GetODataV2ByDocumentsCachedAsync(
+        string configSection, string entitySet, string keyField, IEnumerable<string> documents, string select,
+        CancellationToken ct)
+    {
+        var result = new List<JsonElement>();
+        var docs = documents
+            .Where(d => !string.IsNullOrWhiteSpace(d))
+            .Select(d => d.Trim())
+            .GroupBy(SapDocKey)
+            .Select(g => g.First())
+            .ToList();
+        if (docs.Count == 0) return result;
+
+        string CacheKey(string doc) => $"sap:{entitySet}:{SapDocKey(doc)}";
+
+        // 1) ใช้ cache ก่อน
+        var missing = new List<string>();
+        foreach (var d in docs)
+        {
+            if (_cache.TryGetValue(CacheKey(d), out List<JsonElement>? cached) && cached != null)
+                result.AddRange(cached);
+            else
+                missing.Add(d);
+        }
+        if (missing.Count == 0) return result;
+
+        var baseUrl = _configuration[$"{configSection}:BaseUrl"];
+        var authHeader = _configuration[$"{configSection}:AuthHeader"];
+        if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(authHeader))
+            throw new Exception($"Missing config: {configSection} (BaseUrl/AuthHeader)");
+
+        var client = _httpClientFactory.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(15);
+        client.DefaultRequestHeaders.Add("Authorization", authHeader);
+        client.DefaultRequestHeaders.Add("Accept", "application/json");
+
+        // 2) ยิง SAP ทีละ 40 เลข (ทุกชุดพร้อมกัน)
+        var fetched = await Task.WhenAll(missing.Chunk(40).Select(async chunk =>
+        {
+            var filter = string.Join(" or ", chunk.Select(d => $"{keyField} eq '{d.Replace("'", "''")}'"));
+            var url = $"{baseUrl.TrimEnd('/')}/{entitySet}" +
+                      $"?$filter={Uri.EscapeDataString(filter)}" +
+                      $"&$select={select}&$top=5000&$format=json";
+
+            using var response = await client.GetAsync(url, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!response.IsSuccessStatusCode)
+                throw new Exception($"SAP {entitySet} Error ({(int)response.StatusCode}): {body}");
+
+            using var json = JsonDocument.Parse(body);
+            return json.RootElement.GetProperty("d").GetProperty("results")
+                .EnumerateArray().Select(e => e.Clone()).ToList();
+        }));
+
+        var rows = fetched.SelectMany(x => x).ToList();
+        result.AddRange(rows);
+
+        // 3) เก็บ cache รายเอกสาร (เลขที่ไม่เจอก็เก็บเป็นลิสต์ว่าง จะได้ไม่ยิงซ้ำ)
+        var byDoc = rows.ToLookup(e => SapDocKey(SapJsonStr(e, keyField)));
+        foreach (var d in missing)
+            _cache.Set(CacheKey(d), byDoc[SapDocKey(d)].ToList(), ShpgNtCacheDuration);
+
+        return result;
+    }
+
+    private static string? SapJsonStr(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }

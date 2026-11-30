@@ -1,0 +1,412 @@
+﻿@namespace Mgt.Lit.WebFront.Pages
+@using Mgt.Lit.Core.DTOs.Md04
+@inject StockService StockService
+@inject NavigationManager Nav
+@implements IDisposable
+
+@* ─────────────────────────────────────────────────────────────────────────────
+   MD04 — Popup รายละเอียดเอกสาร (Header + Item) เมื่อกดเลขในคอลัมน์ MRP Element Data
+     CusOrd → Sales Order, POitem → Purchase Order (ดึงสดจาก SAP)
+   ───────────────────────────────────────────────────────────────────────────── *@
+@if (visible)
+{
+    <div class="md04-modal-backdrop" @onclick="Close">
+        <div class="md04-modal" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
+
+            @* --- Header --- *@
+            <div class="md04-modal-head">
+                <div>
+                    <div class="md04-modal-kind">@(kind == DocKind.SalesOrder ? "Sales Order" : "Purchase Order")</div>
+                    <div class="md04-modal-title">
+                        @documentNo
+                        @if (!string.IsNullOrWhiteSpace(highlightItem))
+                        {
+                            <span class="md04-modal-item">Item @TrimZeros(highlightItem)</span>
+                        }
+                    </div>
+                </div>
+                <button type="button" class="md04-close" aria-label="Close" @onclick="Close">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            </div>
+
+            <div class="md04-modal-body">
+                @if (isLoading)
+                {
+                    <div class="text-center py-5 text-muted">
+                        <div class="spinner-border text-success mb-2" role="status"></div>
+                        <div class="small">Loading data from SAP...</div>
+                    </div>
+                }
+                else if (!string.IsNullOrEmpty(error))
+                {
+                    <div class="alert alert-danger rounded-4 mb-0">
+                        <i class="bi bi-exclamation-triangle me-1"></i>@error
+                        <button type="button" class="btn btn-sm btn-outline-danger rounded-pill ms-2" @onclick="ReloadAsync">Retry</button>
+                    </div>
+                }
+                else if (so != null)
+                {
+                    @* ════════ Sales Order ════════ *@
+                    <div class="md04-fields">
+                        @Field("Sold-To", so.CustomerHidden && so.SoldToParty == null ? "(No permission to view customer)" : JoinCodeName(so.SoldToParty, so.SoldToName), wide: true)
+                        @Field("Order Date", D(so.SalesOrderDate))
+                        @Field("Order Type", so.SalesOrderType)
+                        @Field("Customer PO", so.CustomerPurchaseOrder)
+                        @Field("Sales Employee", JoinNameCode(so.SalesEmployeeName, so.SalesEmployeeCode))
+                        @Field("Requested Delivery", D(so.RequestedDeliveryDate))
+                        @Field("Overall Status", so.OverallStatus)
+                        @Field("Delivery Status", so.DeliveryStatus)
+                        @if (!string.IsNullOrWhiteSpace(so.RejectionStatus))
+                        {
+                            @Field("Rejection", so.RejectionStatus)
+                        }
+                        @Field("Sales Org / Group", JoinSlash(so.SalesOrganization, so.SalesGroup))
+                        @Field("Payment Terms", so.PaymentTerms)
+                        @Field("Incoterms", so.Incoterms)
+                        @Field("Created By", so.CreatedBy)
+                        @if (so.CanViewCost)
+                        {
+                            @Field("Total Net Amount", Amount(so.TotalNetAmount, so.Currency), strong: true)
+                        }
+                    </div>
+
+                    <div class="md04-section-title">Items (@so.Items.Count)</div>
+                    <div class="table-responsive md04-items">
+                        <table class="table table-sm mb-0">
+                            <thead>
+                                <tr>
+                                    <th>Item</th>
+                                    <th>Material</th>
+                                    <th>Description</th>
+                                    <th class="text-end">Order Qty</th>
+                                    <th class="text-end">Confirmed</th>
+                                    <th>Unit</th>
+                                    <th>Req. Delivery</th>
+                                    <th>Conf. Delivery</th>
+                                    <th>Plant</th>
+                                    <th>Delivery Status</th>
+                                    @if (so.CanViewCost)
+                                    {
+                                        <th class="text-end">Net Amount</th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var it in so.Items)
+                                {
+                                    <tr class="@(IsHighlighted(it.Item) ? "md04-hl" : "")">
+                                        <td class="fw-semibold">@TrimZeros(it.Item)</td>
+                                        <td>@it.Material</td>
+                                        <td class="md04-desc">@it.Description</td>
+                                        <td class="text-end">@Q(it.OrderQuantity)</td>
+                                        <td class="text-end">@Q(it.ConfirmedQuantity)</td>
+                                        <td>@it.Unit</td>
+                                        <td>@D(it.RequestedDeliveryDate)</td>
+                                        <td>@D(it.ConfirmedDeliveryDate)</td>
+                                        <td>@it.Plant</td>
+                                        <td>
+                                            @it.DeliveryStatus
+                                            @if (!string.IsNullOrWhiteSpace(it.RejectionReason))
+                                            {
+                                                <span class="badge bg-secondary ms-1">Rejected (@it.RejectionReason)</span>
+                                            }
+                                        </td>
+                                        @if (so.CanViewCost)
+                                        {
+                                            <td class="text-end">@Amount(it.NetAmount, it.Currency)</td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                else if (po != null)
+                {
+                    @* ════════ Purchase Order ════════ *@
+                    <div class="md04-fields">
+                        @Field("Supplier", po.SupplierHidden ? "(No permission to view supplier)" : JoinCodeName(po.Supplier, supplierName), wide: true)
+                        @Field("PO Date", D(po.PurchaseOrderDate))
+                        @Field("PO Type", po.PurchaseOrderType)
+                        @Field("Purchasing Org / Group", JoinSlash(po.PurchasingOrganization, po.PurchasingGroup))
+                        @Field("Payment Terms", po.PaymentTerms)
+                        @Field("Incoterms", po.Incoterms)
+                        @Field("Currency", po.Currency)
+                        @Field("Created By", po.CreatedBy)
+                        @if (po.CanViewCost)
+                        {
+                            @Field("Total Net Amount", Amount(po.TotalNetAmount, po.Currency), strong: true)
+                        }
+                    </div>
+
+                    @if (etaLines.Any())
+                    {
+                        <div class="md04-eta">
+                            <i class="bi bi-truck me-1"></i>
+                            <span class="fw-semibold me-1">Item @TrimZeros(highlightItem ?? ""):</span>
+                            @(string.Join(" · ", etaLines))
+                        </div>
+                    }
+
+                    <div class="md04-section-title">Items (@po.Items.Count)</div>
+                    <div class="table-responsive md04-items">
+                        <table class="table table-sm mb-0">
+                            <thead>
+                                <tr>
+                                    <th>Item</th>
+                                    <th>Material</th>
+                                    <th>Description</th>
+                                    <th class="text-end">Order Qty</th>
+                                    <th>Unit</th>
+                                    <th>Delivery Date</th>
+                                    <th>Plant / SLoc</th>
+                                    @if (po.CanViewCost)
+                                    {
+                                        <th class="text-end">Net Price</th>
+                                        <th class="text-end">Net Amount</th>
+                                    }
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var it in po.Items)
+                                {
+                                    <tr class="@(IsHighlighted(it.Item) ? "md04-hl" : "") @(it.Status == "Deleted" ? "md04-deleted" : "")">
+                                        <td class="fw-semibold">@TrimZeros(it.Item)</td>
+                                        <td>@it.Material</td>
+                                        <td class="md04-desc">@it.Description</td>
+                                        <td class="text-end">@Q(it.OrderQuantity)</td>
+                                        <td>@it.Unit</td>
+                                        <td>@D(it.DeliveryDate)</td>
+                                        <td>@JoinSlash(it.Plant, it.StorageLocation)</td>
+                                        @if (po.CanViewCost)
+                                        {
+                                            <td class="text-end text-nowrap">
+                                                @Q(it.NetPrice)
+                                                @if (it.PriceQuantity.HasValue || !string.IsNullOrWhiteSpace(it.PriceUnit))
+                                                {
+                                                    <span class="text-muted small"> / @(it.PriceQuantity is { } pq && pq != 1 ? Q(pq) + " " : "")@it.PriceUnit</span>
+                                                }
+                                            </td>
+                                            <td class="text-end">@Amount(it.NetAmount, po.Currency)</td>
+                                        }
+                                        <td><span class="md04-status md04-status-@((it.Status ?? "").ToLowerInvariant())">@it.Status</span></td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    /* ปุ่มเลขเอกสารในตาราง MD04 */
+    .md04-doc-link {
+        border: 0;
+        background: none;
+        padding: 0;
+        cursor: pointer;
+        text-decoration: underline dotted;
+        text-underline-offset: 3px;
+    }
+    .md04-doc-link:hover { text-decoration-style: solid; }
+
+    .md04-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 2000;
+        background: rgba(15, 23, 42, .45);
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding: 3vh 2vw;
+        overflow-y: auto;
+    }
+    .md04-modal {
+        background: #fff;
+        border-radius: 24px;
+        width: 100%;
+        max-width: 1500px;   /* ขยายให้เห็นตาราง Item ได้ครบโดยไม่ต้องเลื่อนซ้ายขวา */
+        min-height: 60vh;
+        box-shadow: 0 24px 60px rgba(0,0,0,.25);
+        overflow: hidden;
+    }
+    .md04-modal-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        padding: 1.5rem 2rem;
+        background: #e8f5e9;
+    }
+    .md04-modal-kind { font-size: .75rem; font-weight: 700; color: #2e7d32; text-transform: uppercase; letter-spacing: .05em; }
+    .md04-modal-title { font-size: 1.6rem; font-weight: 800; color: #1a202c; }
+    .md04-modal-item { font-size: .85rem; font-weight: 600; color: #2e7d32; background: #fff; border-radius: 999px; padding: 2px 10px; margin-left: 8px; vertical-align: middle; }
+    .md04-close { border: 0; background: #fff; width: 36px; height: 36px; border-radius: 50%; color: #4b5563; }
+    .md04-close:hover { background: #f1f5f2; }
+    .md04-modal-body { padding: 1.5rem 2rem 2rem; }
+
+    .md04-fields {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: .9rem .75rem;
+        margin-bottom: 1.25rem;
+    }
+    /* หัวข้ออยู่นอกกรอบ — ในกรอบมีเฉพาะค่า */
+    .md04-field.wide { grid-column: span 2; }
+    .md04-field-label { font-size: .7rem; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; margin: 0 0 4px 2px; }
+    .md04-field-value {
+        font-size: 1rem;
+        font-weight: 600;
+        color: #1f2937;
+        word-break: break-word;
+        background: #f8faf8;
+        border: 1px solid #e3ebe4;
+        border-radius: 10px;
+        padding: .5rem .8rem;
+        min-height: 2.5rem;
+    }
+    .md04-field-value.strong { font-weight: 800; color: #2e7d32; background: #e8f5e9; border-color: #c8e6c9; }
+
+    .md04-section-title { font-weight: 700; color: #1f2937; margin-bottom: .5rem; }
+    .md04-items { border: 1px solid #eef2ef; border-radius: 14px; }
+    .md04-items th { font-size: .78rem; text-transform: uppercase; color: #6b7280; background: #f8faf8; white-space: nowrap; padding: .6rem .75rem; }
+    .md04-items td { font-size: .92rem; padding: .7rem .85rem; vertical-align: middle; white-space: nowrap; }
+    .md04-items td.md04-desc { white-space: normal; min-width: 260px; }
+    .md04-items tr.md04-hl td { background: #fff8e1 !important; }
+    .md04-items tr.md04-hl td:first-child { box-shadow: inset 4px 0 0 #f59e0b; }
+    .md04-items tr.md04-deleted td { color: #9ca3af; text-decoration: line-through; }
+
+    .md04-eta { background: #f1f8ff; color: #1e40af; border-radius: 12px; padding: .5rem .9rem; font-size: .85rem; margin-bottom: 1rem; }
+
+    .md04-status { font-size: .75rem; font-weight: 600; border-radius: 999px; padding: 2px 10px; background: #f3f4f6; color: #374151; }
+    .md04-status-open { background: #e0f2fe; color: #0369a1; }
+    .md04-status-delivered { background: #e8f5e9; color: #2e7d32; }
+    .md04-status-deleted { background: #fee2e2; color: #b91c1c; }
+    .md04-status-blocked { background: #fef3c7; color: #92400e; }
+</style>
+
+@code {
+    public enum DocKind { SalesOrder, PurchaseOrder }
+
+    private bool visible;
+    private bool isLoading;
+    private string? error;
+    private DocKind kind;
+    private string documentNo = "";
+    private string? highlightItem;
+    private string? supplierName;
+    private List<string> etaLines = new();
+
+    private SalesOrderDetailDto? so;
+    private PurchaseOrderDetailDto? po;
+    private CancellationTokenSource? _cts;
+
+    /// <summary>
+    /// เปิด popup — elementData = ค่าจากคอลัมน์ MRP Element Data เช่น "1OR0004883/000010/0001" หรือ "2130001039/00010"
+    /// supplierName / additionalInfoIn ใช้จากแถว MD04 (ผ่านการกรองสิทธิ์จาก API แล้ว)
+    /// </summary>
+    public async Task OpenAsync(DocKind docKind, string elementData, string? supplierNameFromRow = null, string? additionalInfoIn = null)
+    {
+        var parts = (elementData ?? "").Split('/', StringSplitOptions.TrimEntries);
+        kind = docKind;
+        documentNo = parts.Length > 0 ? parts[0] : "";
+        highlightItem = parts.Length > 1 ? parts[1] : null;
+        supplierName = supplierNameFromRow;
+        etaLines = (additionalInfoIn ?? "")
+            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(l => l.StartsWith("ETA", StringComparison.OrdinalIgnoreCase) || l.StartsWith("ETD", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        visible = true;
+        await LoadAsync();
+    }
+
+    private Task ReloadAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _cts?.Cancel();
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
+        so = null;
+        po = null;
+        error = null;
+        isLoading = true;
+        StateHasChanged();
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(documentNo))
+                throw new InvalidOperationException("Document number not found.");
+
+            if (kind == DocKind.SalesOrder)
+                so = await StockService.GetMd04SalesOrderAsync(documentNo, ct);
+            else
+                po = await StockService.GetMd04PurchaseOrderAsync(documentNo, ct);
+
+            if (ct.IsCancellationRequested) return;
+            if (so == null && po == null) error = "Document not found.";
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (OperationCanceledException) { error = "SAP took too long to respond. Please try again."; }
+        catch (UnauthorizedAccessException) { Nav.NavigateTo("/", replace: true); return; }
+        catch (Exception ex) { error = ex.Message; }
+
+        isLoading = false;
+        StateHasChanged();
+    }
+
+    private void Close()
+    {
+        _cts?.Cancel();
+        visible = false;
+        isLoading = false;
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+
+    // ── helpers ────────────────────────────────────────────────────────────────
+
+    private RenderFragment Field(string label, string? value, bool wide = false, bool strong = false) => __builder =>
+    {
+        <div class="md04-field @(wide ? "wide" : "")">
+            <div class="md04-field-label">@label</div>
+            <div class="md04-field-value @(strong ? "strong" : "")">@(string.IsNullOrWhiteSpace(value) ? "-" : value)</div>
+        </div>
+    };
+
+    private bool IsHighlighted(string item) =>
+        !string.IsNullOrWhiteSpace(highlightItem) && TrimZeros(item) == TrimZeros(highlightItem);
+
+    private static string TrimZeros(string s)
+    {
+        var t = (s ?? "").Trim().TrimStart('0');
+        return t.Length == 0 ? "0" : t;
+    }
+
+    private static string D(DateTime? d) => d?.ToString("dd/MM/yyyy") ?? "-";
+    private static string Q(decimal? v) => v.HasValue ? v.Value.ToString("#,##0.###") : "-";
+    private static string Amount(decimal? v, string? cur) => v.HasValue ? $"{v.Value:N2} {cur}".Trim() : "-";
+
+    private static string? JoinCodeName(string? code, string? name) =>
+        string.IsNullOrWhiteSpace(code) ? name
+        : string.IsNullOrWhiteSpace(name) || name == code ? code
+        : $"{code} {name}";
+
+    private static string? JoinNameCode(string? name, string? code) =>
+        string.IsNullOrWhiteSpace(name) ? code
+        : string.IsNullOrWhiteSpace(code) ? name
+        : $"{name} ({code})";
+
+    private static string? JoinSlash(string? a, string? b) =>
+        string.Join(" / ", new[] { a, b }.Where(x => !string.IsNullOrWhiteSpace(x))) is { Length: > 0 } s ? s : null;
+}

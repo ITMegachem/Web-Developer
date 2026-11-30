@@ -43,6 +43,7 @@ namespace Mgt.Lit.WebFront.Auth
                 "warehouse-stock-material" => HasPageAccess(user, 2),
                 "warehouse-stock-movement" => HasPageAccess(user, 3),
                 "nof-report" => HasPageAccess(user, 4),
+                var p when p.StartsWith("nof-report/") => HasPageAccess(user, 4), // sub tab: Sales by Transaction
                 "dashboard" => true,
                 "main" => true,
                 "profile" => true,

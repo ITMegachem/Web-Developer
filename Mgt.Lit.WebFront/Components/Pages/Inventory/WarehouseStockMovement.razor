@@ -204,7 +204,20 @@
                                 </td>
                                 <td class="text-center align-middle">@item.ElementType</td>
                                 <td class="text-center align-middle">
-                                    <span class="highlight-text">@item.DocumentNo</span>
+                                    @* CusOrd → Sales Order, POitem → Purchase Order: กดแล้วเปิด popup Header + Item *@
+                                    @if (DocLinkKind(item.ElementType) is { } docKind)
+                                    {
+                                        <button type="button"
+                                                class="md04-doc-link highlight-text"
+                                                title="@(docKind == Md04DocumentModal.DocKind.SalesOrder ? "View Sales Order details" : "View Purchase Order details")"
+                                                @onclick="() => OpenDocumentAsync(docKind, item)">
+                                            @item.DocumentNo
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <span class="highlight-text">@item.DocumentNo</span>
+                                    }
                                 </td>
                                 <td class="text-center align-middle">@item.ReceiptReqmtQty.ToString("#,##0.###")</td>
                                 <td class="text-center align-middle"
@@ -389,7 +402,36 @@
     </div>  @* ✅ ปิด table-card-container *@
 
 </div>  @* ✅ ปิด so-page-wrapper *@
+
+@* Popup รายละเอียด Sales Order / Purchase Order (กดจากคอลัมน์ MRP Element Data) *@
+<Md04DocumentModal @ref="docModal" />
+
 @code {
+    // ── MD04: popup รายละเอียดเอกสาร (Header + Item) ──────────────────────────
+    private Md04DocumentModal? docModal;
+
+    /// <summary>CusOrd → Sales Order, POitem → Purchase Order, อื่น ๆ → กดไม่ได้</summary>
+    private static Md04DocumentModal.DocKind? DocLinkKind(string? elementType)
+    {
+        var t = new string((elementType ?? "").Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
+        return t switch
+        {
+            "CUSORD" => Md04DocumentModal.DocKind.SalesOrder,
+            "POITEM" => Md04DocumentModal.DocKind.PurchaseOrder,
+            _ => null
+        };
+    }
+
+    private async Task OpenDocumentAsync(Md04DocumentModal.DocKind docKind, StockDetail item)
+    {
+        if (docModal == null) return;
+        await docModal.OpenAsync(
+            docKind,
+            item.DocumentNo,
+            supplierNameFromRow: string.IsNullOrWhiteSpace(item.VendorName) ? null : item.VendorName,
+            additionalInfoIn: item.AdditionalInfoIn);
+    }
+
     private enum Tab { Requirements, Movements }
     private Tab activeTab = Tab.Requirements;
 

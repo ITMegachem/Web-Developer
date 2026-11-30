@@ -18,15 +18,19 @@
 
     @* --- Header --- *@
     <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4 gap-2">
-        <h2 class="page-title">@T("Title")</h2>
+        <div class="d-flex align-items-center flex-wrap gap-3">
+            <h2 class="page-title mb-0">@T("Title")</h2>
+            @* --- Dropdown เลือกมุมมอง: Sales Report | By Salesperson | By Material | By Customer --- *@
+            <SalesReportTabs Disabled="isLoading" />
+        </div>
         <div class="date-badge">@DateTime.Now.ToString("dd MMM yyyy")</div>
     </div>
 
     @* --- Filter Card --- *@
     <div class="filter-card-modern shadow-sm mb-4">
-        <div class="row g-3 align-items-end">
+        <div class="nof-filter-row">
 
-            <div class="col-6 col-md-4 col-lg-3">
+            <div class="nof-f-date">
                 <label class="modern-label">Billing Date</label>
                 <input id="dateRange"
                        class="form-control modern-input @(!string.IsNullOrEmpty(dateRangeError) ? "is-invalid" : "")"
@@ -38,9 +42,8 @@
                 }
             </div>
 
-            <div class="col-6 col-md-4 col-lg-4">
-                
-                <div class="col-6 col-md-4 col-lg-8">
+            <div class="nof-f-group">
+                <div>
                     <label class="modern-label">Product Group</label>
                     <div class="autocomplete-wrapper">
                         <input class="form-control modern-input"
@@ -65,7 +68,24 @@
                 </div>
             </div>
 
-            <div class="col-12 col-lg-2 ms-lg-auto">
+            @* --- View Mode (รายเดือน / รายปี) --- *@
+            <div class="nof-f-view">
+                <label class="modern-label">@T("ViewBy")</label>
+                <div class="nof-view-toggle" role="group">
+                    <button type="button"
+                            class="@(viewMode == PeriodMode.Month ? "active" : "")"
+                            @onclick="() => SetViewMode(PeriodMode.Month)">
+                        @T("Monthly")
+                    </button>
+                    <button type="button"
+                            class="@(viewMode == PeriodMode.Year ? "active" : "")"
+                            @onclick="() => SetViewMode(PeriodMode.Year)">
+                        @T("Yearly")
+                    </button>
+                </div>
+            </div>
+
+            <div class="nof-f-run">
                 <button class="btn btn-search-pill w-100" disabled="@isLoading" @onclick="RunSearch">
                     @if (isLoading)
                     {
@@ -90,9 +110,16 @@
                         <th rowspan="2" style="font-weight:800; vertical-align:middle; min-width:160px;">Material Name</th>
                         <th rowspan="2" style="font-weight:800; vertical-align:middle; min-width:110px;">Sold-To Party</th>
                         <th rowspan="2" style="font-weight:800; vertical-align:middle; min-width:160px;">Sold-To Name</th>
-                        @foreach (var m in MonthColumns)
+                        @foreach (var p in PeriodColumns)
                         {
-                            <th style="font-weight:800; text-align:right; min-width:80px;">@m</th>
+                            var note = PartialYearNote(p);
+                            <th style="font-weight:800; text-align:right; min-width:80px;">
+                                @p
+                                @if (!string.IsNullOrEmpty(note))
+                                {
+                                    <div class="nof-period-note">@note</div>
+                                }
+                            </th>
                         }
                         <th style="font-weight:800; text-align:right; min-width:90px;">Total (KG)</th>
                     </tr>
@@ -108,18 +135,16 @@
                                 <td class="text-muted small">@r.MaterialName</td>
                                 <td class="numeric-green">@r.SoldToParty</td>
                                 <td class="text-muted small">@r.SoldToName</td>
-                                @foreach (var m in MonthColumns)
+                                @foreach (var p in PeriodColumns)
                                 {
-                                    var qty = r.MonthlyQty.TryGetValue(m, out var q) ? q : 0;
+                                    var qty = GetPeriodQty(r, p);
                                     <td style="text-align:right;">
                                         @(qty == 0 ? "-" : qty.ToString("N2"))
                                     </td>
                                 }
                                 <td style="text-align:right; font-weight:500;">
                                     @{
-                                        var total = MonthColumns
-                                            .Where(m => r.MonthlyQty.ContainsKey(m))
-                                            .Sum(m => r.MonthlyQty[m]);
+                                        var total = PeriodColumns.Sum(p => GetPeriodQty(r, p));
                                     }
                                     @(total == 0 ? "-" : total.ToString("N2"))
                                 </td>
@@ -129,7 +154,7 @@
                     else if (!isLoading)
                     {
                         <tr>
-                            <td colspan="@(4 + MonthColumns.Count + 1)" class="text-center py-5">
+                            <td colspan="@(4 + PeriodColumns.Count + 1)" class="text-center py-5">
                                 @T("NoData")
                             </td>
                         </tr>
@@ -141,11 +166,9 @@
                     <tfoot>
                         <tr style="background: var(--color-background-secondary); font-weight:600; border-top: 2px solid var(--color-border-primary);">
                             <td colspan="4" style="font-weight:700;">Grand Total</td>
-                            @foreach (var m in MonthColumns)
+                            @foreach (var p in PeriodColumns)
                             {
-                                var colTotal = pagedItems
-                                    .Where(r => r.MonthlyQty.ContainsKey(m))
-                                    .Sum(r => r.MonthlyQty[m]);
+                                var colTotal = pagedItems.Sum(r => GetPeriodQty(r, p));
                                 <td style="text-align:right; font-weight:700;">
                                     @(colTotal == 0 ? "-" : colTotal.ToString("N2"))
                                 </td>
@@ -182,6 +205,63 @@
     </div>
 
 </div>
+
+<style>
+    /* --- Filter row: เรียงชิดกันด้วย flex แทน grid --- */
+    .nof-filter-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 1rem;
+    }
+    .nof-f-date  { flex: 0 0 255px; }
+    .nof-f-group { flex: 1 1 180px; max-width: 300px; }
+    .nof-f-view  { flex: 0 0 auto; }
+    .nof-f-run   { flex: 0 0 170px; margin-left: auto; }
+
+    @@media (max-width: 767.98px) {
+        .nof-f-date, .nof-f-group, .nof-f-view, .nof-f-run {
+            flex: 1 1 100%;
+            margin-left: 0;
+        }
+    }
+
+    .nof-view-toggle {
+        display: flex;
+        background: #fff;
+        border-radius: 15px;
+        padding: 4px;
+        gap: 4px;
+        height: 46px;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.02);
+    }
+    .nof-view-toggle button {
+        flex: 1;
+        min-width: 96px;
+        padding: 0 18px;
+        border: 0;
+        border-radius: 11px;
+        background: transparent;
+        color: #6b7280;
+        font-weight: 600;
+        font-size: .9rem;
+        white-space: nowrap;
+        transition: background .15s, color .15s;
+    }
+    .nof-view-toggle button:hover:not(.active) { background: #f1f5f2; }
+    .nof-view-toggle button.active {
+        background: #4caf50;
+        color: #fff;
+    }
+    .nof-period-note {
+        font-size: .68rem;
+        font-weight: 500;
+        color: #9ca3af;
+        text-transform: none;
+        letter-spacing: 0;
+    }
+</style>
+
 @code {
 
     // ── State ──────────────────────────────────────────────────────────────────
@@ -212,6 +292,91 @@
      : Enumerable.Range(1, 12)
          .Select(m => $"{(DateFrom?.Year ?? DateTime.Now.Year)}/{m:D2}")
          .ToList();
+
+    // ── View Mode (รายเดือน / รายปี) ───────────────────────────────────────────
+    // ค่าเริ่มต้น: ช่วงวันที่ไม่เกิน 12 เดือน → รายเดือน, เกิน 12 เดือน → รายปี
+    // ผู้ใช้กดสลับเองได้ และจะคงไว้จนกว่าจะเปลี่ยน Billing Date ใหม่
+
+    private enum PeriodMode { Month, Year }
+    private PeriodMode viewMode = PeriodMode.Month;
+
+    private static readonly string[] MonthAbbrEn =
+        { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    private static readonly string[] MonthAbbrTh =
+        { "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค." };
+
+    /// <summary>คอลัมน์ช่วงเวลาที่แสดงตาม viewMode (yyyy/MM หรือ yyyy)</summary>
+    private List<string> PeriodColumns
+    {
+        get
+        {
+            if (viewMode == PeriodMode.Month) return MonthColumns;
+
+            // cache ไว้ เพราะถูกเรียกทุกแถว (สูงสุด 10,000 แถว)
+            if (_yearColsSource != _monthColumns || _yearColsFrom != DateFrom || _yearColsTo != DateTo)
+            {
+                _yearColsCache = _monthColumns.Any()
+                    ? _monthColumns.Select(m => m[..4]).Distinct().OrderBy(y => y).ToList()
+                    : YearsInRange();
+                _yearColsSource = _monthColumns;
+                _yearColsFrom = DateFrom;
+                _yearColsTo = DateTo;
+            }
+            return _yearColsCache;
+        }
+    }
+    private List<string> _yearColsCache = new();
+    private List<string>? _yearColsSource;
+    private DateTime? _yearColsFrom;
+    private DateTime? _yearColsTo;
+
+    private List<string> YearsInRange()
+    {
+        var from = DateFrom?.Year ?? DateTime.Now.Year;
+        var to = DateTo?.Year ?? from;
+        if (to < from) (from, to) = (to, from);
+        return Enumerable.Range(from, to - from + 1).Select(y => y.ToString()).ToList();
+    }
+
+    private static PeriodMode DefaultModeFor(DateTime? from, DateTime? to)
+    {
+        if (from is null || to is null) return PeriodMode.Month;
+        var months = (to.Value.Year * 12 + to.Value.Month) - (from.Value.Year * 12 + from.Value.Month) + 1;
+        return months > 12 ? PeriodMode.Year : PeriodMode.Month;
+    }
+
+    private void SetViewMode(PeriodMode mode)
+    {
+        viewMode = mode; // ไม่ต้องดึงข้อมูลใหม่ — แค่จัดกลุ่มคอลัมน์ใหม่จากข้อมูลเดิม
+    }
+
+    /// <summary>
+    /// คีย์ใน MonthlyQty เป็น "yyyy/MM" → ถ้าเป็นคอลัมน์ปี (yyyy) ให้รวมทุกเดือนของปีนั้น
+    /// </summary>
+    private static decimal GetPeriodQty(NofReportRowDto r, string period)
+    {
+        if (period.Length == 7)
+            return r.MonthlyQty.TryGetValue(period, out var q) ? q : 0;
+
+        var prefix = period + "/";
+        return r.MonthlyQty.Where(kv => kv.Key.StartsWith(prefix)).Sum(kv => kv.Value);
+    }
+
+    /// <summary>หมายเหตุใต้หัวคอลัมน์ปี เมื่อช่วงวันที่ครอบคลุมไม่เต็มปี เช่น "ม.ค.–พ.ย."</summary>
+    private string? PartialYearNote(string period)
+    {
+        if (viewMode != PeriodMode.Year || DateFrom is null || DateTo is null) return null;
+        if (!int.TryParse(period, out var year)) return null;
+
+        var startMonth = year == DateFrom.Value.Year ? DateFrom.Value.Month : 1;
+        var endMonth = year == DateTo.Value.Year ? DateTo.Value.Month : 12;
+        if (startMonth == 1 && endMonth == 12) return null;
+
+        var names = MonthAbbrEn; // แสดงเป็นภาษาอังกฤษเสมอ
+        return startMonth == endMonth
+            ? names[startMonth - 1]
+            : $"{names[startMonth - 1]}–{names[endMonth - 1]}";
+    }
 
     // ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -259,6 +424,9 @@
         }
         if (DateTime.TryParse(start, out var s)) DateFrom = s;
         if (DateTime.TryParse(end, out var e)) DateTo = e;
+
+        // ✅ เปลี่ยนช่วงวันที่ → ตั้งค่าเริ่มต้นการแสดงผลใหม่ (≤12 เดือน = รายเดือน, >12 เดือน = รายปี)
+        viewMode = DefaultModeFor(DateFrom, DateTo);
 
         // ✅ เมื่อเปลี่ยนวันที่ → clear data ทันที
         pagedItems.Clear(); totalItems = 0; totalPages = 1;
@@ -475,39 +643,42 @@
         {
             isLoading = true;
             var username = AuthState.Permission?.Username;
-            var fileName = $"NofReport_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx";
+            var fileName = $"SalesReport_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx";
             await DownloadLogSvc.LogDownloadAsync(username, fileName);
 
             var all = await GetAllForExport();
 
             using var wb = new XLWorkbook();
-            var ws = wb.Worksheets.Add("NOF Report");
+            var ws = wb.Worksheets.Add("Sales Report");
 
+            // ✅ คอลัมน์ช่วงเวลาตามรูปแบบที่เลือกบนหน้าจอ (รายเดือน yyyy/MM หรือ รายปี yyyy)
             var exportMonths = all
                 .SelectMany(r => r.MonthlyQty.Keys)
+                .Select(k => viewMode == PeriodMode.Year ? k[..4] : k)
                 .Distinct()
                 .OrderBy(k => k)
                 .ToList();
 
-            // ── Header row ────────────────────────────────────────────────────────
-            // Col: A=Product Name, B=Customer Name, C..=months, last=Total(KG)
-            // ── Header row ────────────────────────────────────────────────────────
-            // Col: A=Material Code, B=Product Name, C=Customer Name, D..=months, last=Total(KG)
-            int totalCol = 3 + exportMonths.Count;
+            // ── Layout ────────────────────────────────────────────────────────────
+            // A = Material Description | B = Customer Name | C.. = ช่วงเวลา (ปี หรือ เดือน ตามที่เลือกบนจอ) | Total
+            const int firstPeriodCol = 3;
+            int totalCol = firstPeriodCol + exportMonths.Count;   // คอลัมน์ Total ต่อท้าย
+            int lastCol = totalCol;
 
-            ws.Cell(1, 1).Value = "Material Code";
-            ws.Cell(1, 2).Value = "Product Name";
-            ws.Cell(1, 3).Value = "Customer Name";
+            // ── Header row ────────────────────────────────────────────────────────
+            ws.Cell(1, 1).Value = "Material Description";
+            ws.Cell(1, 2).Value = "Customer Name";
             for (int i = 0; i < exportMonths.Count; i++)
-                ws.Cell(1, 4 + i).Value = exportMonths[i];
+                ws.Cell(1, firstPeriodCol + i).Value = exportMonths[i];   // เช่น 2023, 2024 … หรือ 2026/01 …
+            ws.Cell(1, totalCol).Value = "Total";
 
-            var headerRow = ws.Row(1);
-            headerRow.Style.Font.Bold = true;
-            headerRow.Style.Fill.BackgroundColor = XLColor.FromArgb(68, 114, 196); // blue header
-            headerRow.Style.Font.FontColor = XLColor.White;
-            headerRow.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            var headerRange = ws.Range(1, 1, 1, lastCol);
+            headerRange.Style.Font.Bold = true;
+            headerRange.Style.Fill.BackgroundColor = XLColor.FromArgb(68, 114, 196); // blue header
+            headerRange.Style.Font.FontColor = XLColor.White;
+            headerRange.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
 
-            // ── Group by MaterialName ─────────────────────────────────────────────
+            // ── Group by Material Description ─────────────────────────────────────
             var groups = all
                 .GroupBy(r => r.MaterialName)
                 .OrderBy(g => g.Key)
@@ -517,69 +688,70 @@
             foreach (var g in groups)
             {
                 int groupStartRow = row;
-                var rows = g.ToList();
 
-                foreach (var r in rows)
+                foreach (var r in g.OrderBy(x => x.SoldToName))
                 {
-                    ws.Cell(row, 1).Value = r.Material;        // ✅ Material Code
-                    ws.Cell(row, 2).Value = r.MaterialName;    // Product Name (เดิม col 1)
-                    ws.Cell(row, 3).Value = r.SoldToName;      // Customer  (เดิม col 2)
+                    ws.Cell(row, 1).Value = r.MaterialName;   // Material Description
+                    ws.Cell(row, 2).Value = r.SoldToName;     // Customer Name
 
+                    decimal rowTotal = 0;
                     for (int i = 0; i < exportMonths.Count; i++)
                     {
-                        var qty = r.MonthlyQty.TryGetValue(exportMonths[i], out var q) ? q : 0;
-                        if (qty != 0) ws.Cell(row, 4 + i).Value = (double)qty;   // เดิม 3+i → 4+i
+                        var qty = GetPeriodQty(r, exportMonths[i]);
+                        ws.Cell(row, firstPeriodCol + i).Value = (double)qty;   // 0 จะแสดงเป็น "-"
+                        rowTotal += qty;
                     }
+                    ws.Cell(row, totalCol).Value = (double)rowTotal;
 
                     row++;
                 }
-               
 
-                // ── Merge Product Name cells (col A) for this group + subtotal ────
-                if (groupStartRow < row - 1){
+                // ── Merge Material Description (col A) ของกลุ่มเดียวกัน ──────────
+                if (groupStartRow < row - 1)
                     ws.Range(groupStartRow, 1, row - 1, 1).Merge();
-                }
+
                 ws.Cell(groupStartRow, 1).Style.Alignment.Vertical = XLAlignmentVerticalValues.Top;
-                ws.Cell(groupStartRow, 1).Style.Alignment.WrapText = true;
+                ws.Cell(groupStartRow, 1).Style.Alignment.WrapText = false;
             }
 
             // ── Grand Total row ───────────────────────────────────────────────────
             ws.Cell(row, 1).Value = "Grand Total";
-            ws.Cell(row, 2).Value = "";
             ws.Range(row, 1, row, 2).Merge();
 
+            decimal grandTotal = 0;
             for (int i = 0; i < exportMonths.Count; i++)
             {
-                var colSum = all
-                    .Where(r => r.MonthlyQty.ContainsKey(exportMonths[i]))
-                    .Sum(r => r.MonthlyQty[exportMonths[i]]);
-                if (colSum != 0)
-                    ws.Cell(row, 3 + i).Value = (double)colSum;
+                var colSum = all.Sum(r => GetPeriodQty(r, exportMonths[i]));
+                ws.Cell(row, firstPeriodCol + i).Value = (double)colSum;
+                grandTotal += colSum;
             }
+            ws.Cell(row, totalCol).Value = (double)grandTotal;
 
-            
-
-            var gtRow = ws.Row(row);
-            gtRow.Style.Font.Bold = true;
-            gtRow.Style.Fill.BackgroundColor = XLColor.FromArgb(68, 114, 196);
-            gtRow.Style.Font.FontColor = XLColor.White;
+            var gtRange = ws.Range(row, 1, row, lastCol);
+            gtRange.Style.Font.Bold = true;
+            gtRange.Style.Fill.BackgroundColor = XLColor.FromArgb(68, 114, 196);
+            gtRange.Style.Font.FontColor = XLColor.White;
 
             // ── Number format ─────────────────────────────────────────────────────
-            var dataRange = ws.Range(2, 3, row, totalCol);
-            dataRange.Style.NumberFormat.Format = "#,##0;-#,##0;-";
+            // จำนวนเต็ม คั่นหลักพัน, 0 แสดงเป็น "-" (ค่าในเซลล์ยังเป็นค่าจริงครบทศนิยม)
+            ws.Range(2, firstPeriodCol, row, lastCol).Style.NumberFormat.Format = "#,##0;-#,##0;\"-\"";
+            ws.Range(2, firstPeriodCol, row, lastCol).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
 
             // ── Column widths ─────────────────────────────────────────────────────
-            ws.Column(1).Width = 35; // Product Name
-            ws.Column(2).Width = 40; // Customer Name
-            for (int i = 3; i <= totalCol; i++)
-                ws.Column(i).Width = 12;
+            ws.Column(1).Width = 45; // Material Description
+            ws.Column(2).Width = 55; // Customer Name
+            for (int c = firstPeriodCol; c <= lastCol; c++)
+            {
+                ws.Column(c).AdjustToContents();                       // ปี/ตัวเลข → กว้างพอดีเนื้อหา
+                if (ws.Column(c).Width < 7) ws.Column(c).Width = 7;
+            }
 
             // ── Borders ───────────────────────────────────────────────────────────
-            ws.Range(1, 1, row, totalCol).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
-            ws.Range(1, 1, row, totalCol).Style.Border.InsideBorder = XLBorderStyleValues.Hair;
+            ws.Range(1, 1, row, lastCol).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            ws.Range(1, 1, row, lastCol).Style.Border.InsideBorder = XLBorderStyleValues.Hair;
 
-            // ── Freeze header ─────────────────────────────────────────────────────
-            ws.SheetView.FreezeRows(1);
+            // ── Freeze header + 2 คอลัมน์แรก ─────────────────────────────────────
+            ws.SheetView.Freeze(1, 2);
 
             using var ms = new MemoryStream();
             wb.SaveAs(ms);
@@ -648,6 +820,9 @@
             ["Run"] = "Run",
             ["NoData"] = "No data found",
             ["ExportAs"] = "Export as",
+            ["ViewBy"] = "View By",
+            ["Monthly"] = "Monthly",
+            ["Yearly"] = "Yearly",
         },
         ["th"] = new()
         {
@@ -656,6 +831,9 @@
             ["Run"] = "ค้นหา",
             ["NoData"] = "ไม่พบข้อมูล",
             ["ExportAs"] = "ส่งออกเป็น",
+            ["ViewBy"] = "View By",
+            ["Monthly"] = "Monthly",
+            ["Yearly"] = "Yearly",
         }
     };
 

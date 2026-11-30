@@ -1,0 +1,161 @@
+﻿@namespace Mgt.Lit.WebFront.Pages
+@implements IDisposable
+
+@* ช่องค้นหาแบบ autocomplete — พฤติกรรมเดียวกับช่อง Product Group ของ Sales Report
+   (พิมพ์อย่างน้อย 2 ตัวอักษร → รอ 300ms → แสดงรายการ code/name, ตรงกับ code พอดีเลือกให้อัตโนมัติ) *@
+<label class="modern-label">@Label</label>
+<div class="autocomplete-wrapper">
+    <input class="form-control modern-input"
+           value="@text"
+           @oninput="OnInput"
+           @onfocus="() => showDropdown = true"
+           @onblur="OnBlur"
+           placeholder="@Placeholder" />
+    @if (results.Any() && showDropdown)
+    {
+        <div class="autocomplete-dropdown-card">
+            @foreach (var item in results)
+            {
+                <div class="autocomplete-row" @onclick="() => Select(item)">
+                    <div class="code">@item.Code</div>
+                    @if (!string.IsNullOrWhiteSpace(item.Name) && item.Name != item.Code)
+                    {
+                        <div class="name">@item.Name</div>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    public sealed record AutoItem(string Code, string? Name);
+
+    [Parameter] public string Label { get; set; } = "";
+    [Parameter] public string Placeholder { get; set; } = "";
+
+    /// <summary>ฟังก์ชันค้นหา (keyword ≥ 2 ตัวอักษร)</summary>
+    [Parameter, EditorRequired] public Func<string, CancellationToken, Task<List<AutoItem>>> Search { get; set; } = default!;
+
+    /// <summary>
+    /// true = ถ้าพิมพ์เองโดยไม่เลือกจากรายการ ให้ใช้คำแรกเป็น code (แบบ Product Group ของ Sales Report)
+    /// false = ใช้ข้อความทั้งหมด (เช่น ชื่อพนักงานที่มีช่องว่าง)
+    /// </summary>
+    [Parameter] public bool FreeTextFirstToken { get; set; }
+
+    private string text = "";
+    private string? selectedCode;
+    private AutoItem? lastSelected;
+    private List<AutoItem> results = new();
+    private bool showDropdown;
+    private CancellationTokenSource? _cts;
+
+    /// <summary>ค่าที่จะใช้กรองตอนกด Run (null = ทั้งหมด)</summary>
+    public string? CurrentValue
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            if (!string.IsNullOrWhiteSpace(selectedCode)) return selectedCode;
+
+            var normalized = text.Trim();
+            var matched = results.FirstOrDefault(x => x.Code.Equals(normalized, StringComparison.OrdinalIgnoreCase));
+            if (matched != null) return matched.Code;
+
+            if (FreeTextFirstToken && normalized.Contains(' '))
+                return normalized[..normalized.IndexOf(' ')];
+
+            return normalized;
+        }
+    }
+
+    /// <summary>เรียกตอนกด Run — ปิด dropdown และจัดข้อความให้ตรงกับค่าที่ใช้กรอง (เหมือน Sales Report)</summary>
+    public void Commit()
+    {
+        showDropdown = false;
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            selectedCode = null;
+            lastSelected = null;
+        }
+        else if (string.IsNullOrWhiteSpace(selectedCode) && lastSelected != null)
+        {
+            Select(lastSelected);
+        }
+        else if (string.IsNullOrWhiteSpace(selectedCode))
+        {
+            var value = CurrentValue;
+            var matched = results.FirstOrDefault(x => x.Code.Equals(value, StringComparison.OrdinalIgnoreCase));
+            if (matched != null) Select(matched);
+            else if (FreeTextFirstToken && value != null) text = value;
+        }
+
+        results.Clear();
+        StateHasChanged();
+    }
+
+    private async Task OnInput(ChangeEventArgs e)
+    {
+        text = e.Value?.ToString() ?? "";
+        selectedCode = null;
+        lastSelected = null;
+        results.Clear();
+        showDropdown = false;
+
+        if (text.Trim().Length < 2)
+        {
+            StateHasChanged();
+            return;
+        }
+
+        _cts?.Cancel();
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
+
+        try
+        {
+            await Task.Delay(300, token);
+            if (token.IsCancellationRequested) return;
+
+            var keyword = text.Trim();
+            var found = await Search(keyword, token);
+            if (token.IsCancellationRequested) return;
+
+            results = found;
+
+            var exact = results.FirstOrDefault(x => x.Code.Equals(keyword, StringComparison.OrdinalIgnoreCase));
+            if (exact != null)
+                Select(exact);
+            else
+                showDropdown = results.Any();
+
+            StateHasChanged();
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void Select(AutoItem item)
+    {
+        lastSelected = item;
+        selectedCode = item.Code;
+        text = string.IsNullOrWhiteSpace(item.Name) || item.Name == item.Code
+            ? item.Code
+            : $"{item.Code} {item.Name}";
+        results.Clear();
+        showDropdown = false;
+    }
+
+    private async Task OnBlur()
+    {
+        await Task.Delay(200);
+        showDropdown = false;
+        StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

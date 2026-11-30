@@ -113,5 +113,9 @@ namespace Mgt.Lit.Core.DTOs
         public string? CustomerGroup { get; set; }
         public string? MaterialGroup1Description { get; set; }  // จาก Ms_MaterialGroup1
         public double? GrossMarginPct { get; set; }  // GP% = GrossProfit/NetAmount*100
+        // คำนวณเอง: PricePerKG = NetAmount ÷ QuantityKG (สกุลเงิน = TransactionCurrency)
+        public double? QuantityKG { get; set; }
+        public double? PricePerKG { get; set; }
+        public string? PricePerKGCurrency { get; set; }
     }
 }

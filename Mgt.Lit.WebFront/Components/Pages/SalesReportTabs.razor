@@ -1,0 +1,73 @@
+﻿@namespace Mgt.Lit.WebFront.Pages
+@using Microsoft.AspNetCore.Components.Routing
+@inject Mgt.Lit.WebFront.Services.UiState UiState
+@implements IDisposable
+
+@* Sub tab ของ Sales Report (วางข้างชื่อหน้า): Sales Report | By Salesperson | By Material | By Customer *@
+<div class="sr-tabs @(Disabled ? "is-disabled" : "")" role="tablist" aria-disabled="@(Disabled ? "true" : "false")"
+     title="@(Disabled ? T("Loading") : null)">
+    <NavLink href="/nof-report" Match="NavLinkMatch.All" class="sr-tab" ActiveClass="active" tabindex="@(Disabled ? "-1" : null)">
+        <i class="bi bi-table me-1"></i> Sales Report
+    </NavLink>
+    <NavLink href="/nof-report/salesperson" Match="NavLinkMatch.All" class="sr-tab" ActiveClass="active" tabindex="@(Disabled ? "-1" : null)">
+        <i class="bi bi-person-badge me-1"></i> @T("BySalesperson")
+    </NavLink>
+    <NavLink href="/nof-report/material" Match="NavLinkMatch.All" class="sr-tab" ActiveClass="active" tabindex="@(Disabled ? "-1" : null)">
+        <i class="bi bi-box-seam me-1"></i> @T("ByMaterial")
+    </NavLink>
+    <NavLink href="/nof-report/customer" Match="NavLinkMatch.All" class="sr-tab" ActiveClass="active" tabindex="@(Disabled ? "-1" : null)">
+        <i class="bi bi-buildings me-1"></i> @T("ByCustomer")
+    </NavLink>
+</div>
+
+<style>
+    .sr-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        background: #fff;
+        border-radius: 16px;
+        padding: 6px;
+        width: fit-content;
+        max-width: 100%;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.02);
+    }
+    .sr-tabs .sr-tab {
+        display: inline-flex;
+        align-items: center;
+        padding: 8px 18px;
+        border-radius: 11px;
+        color: #6b7280;
+        font-weight: 600;
+        font-size: .9rem;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: background .15s, color .15s;
+    }
+    .sr-tabs .sr-tab:hover:not(.active) { background: #f1f5f2; color: #374151; }
+    .sr-tabs .sr-tab.active { background: #4caf50; color: #fff; }
+
+    /* ระหว่างโหลดข้อมูล — กดเปลี่ยนแท็บไม่ได้ กันตารางค้าง */
+    .sr-tabs.is-disabled { cursor: progress; }
+    .sr-tabs.is-disabled .sr-tab { pointer-events: none; }
+    .sr-tabs.is-disabled .sr-tab:not(.active) { opacity: .45; }
+</style>
+
+@code {
+    /// <summary>true = กำลังโหลดข้อมูล → ปิดการกดเปลี่ยนแท็บชั่วคราว</summary>
+    [Parameter] public bool Disabled { get; set; }
+
+    protected override void OnInitialized() => UiState.Changed += OnUiChanged;
+
+    private void OnUiChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => UiState.Changed -= OnUiChanged;
+
+    private string T(string key) =>
+        (Text.TryGetValue("en", out var dict) && dict.TryGetValue(key, out var v)) ? v : key;
+
+    private static readonly Dictionary<string, Dictionary<string, string>> Text = new()
+    {
+        ["en"] = new() { ["BySalesperson"] = "By Salesperson", ["ByMaterial"] = "By Material", ["ByCustomer"] = "By Customer", ["Loading"] = "Loading data… please wait" }
+    };
+}

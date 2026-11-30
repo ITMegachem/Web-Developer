@@ -65,6 +65,14 @@ builder.Services.AddHttpClient<NofReportService>(client =>
 })
 .AddHttpMessageHandler<AuthTokenHandler>();
 
+// Sales by Transaction (sub tab ต่อจาก Sales Report)
+builder.Services.AddHttpClient<Mgt.Lit.WebFront.Services.SalesByTransactionService>(client =>
+{
+    client.BaseAddress = new Uri(apiBaseUrl!);
+    client.Timeout = TimeSpan.FromSeconds(120);
+})
+.AddHttpMessageHandler<AuthTokenHandler>();
+
 builder.Services.AddHttpClient<ApiHttpClient>(client =>
 {
     client.BaseAddress = new Uri(apiBaseUrl!);
@@ -147,6 +155,8 @@ builder.Services.AddScoped<ISalesOrderService>(sp =>
     sp.GetRequiredService<SalesOrderService>());
 builder.Services.AddScoped<INofReportService>(sp =>
     sp.GetRequiredService<NofReportService>());
+builder.Services.AddScoped<Mgt.Lit.WebFront.Services.ISalesByTransactionService>(sp =>
+    sp.GetRequiredService<Mgt.Lit.WebFront.Services.SalesByTransactionService>());
 
 builder.Services.AddScoped<DownloadLogService>();
 builder.Services.AddScoped<PageContext>();

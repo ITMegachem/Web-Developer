@@ -382,6 +382,10 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                         .ToList();
                 }
 
+                // ✅ (ชั่วคราว) ตัด ShpgNt ของ PO ที่ถูก cancel/Block (เช็กสดกับ SAP) — ลบบรรทัดนี้ได้เมื่อทีม SAP แก้ ZC_MMI101 แล้ว
+                if (mergedSapData._Detail != null)
+                    await RemoveShpgNtOfCancelledPoAsync(mergedSapData._Detail);
+
                 // ✅ เช็คอีกครั้งหลัง filter
                 if (!mergedSapData._Detail.Any())
                     return Ok(new
@@ -1579,7 +1583,8 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
 
             _context.Database.SetCommandTimeout(60);
 
-            var items = await query
+            // ค้นจากทั้งรหัสและทุกชื่อที่ลูกค้าเคยใช้ (ชื่อเก่าก็ยังค้นเจอ)
+            var matches = await query
                 .Where(x =>
                     EF.Functions.Like(x.SoldToParty, likeAny) ||
                     EF.Functions.Like(x.SoldToName, likeAny))
@@ -1594,11 +1599,65 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                 .Distinct()
                 .OrderBy(x => x.Priority)
                 .ThenBy(x => x.Code)
-                .Take(20)
-                .Select(x => new { x.Code, x.Name })
+                .Take(200)
                 .ToListAsync();
 
-            return Ok(items);          
+            // ✅ รวมเป็น 1 แถวต่อ 1 รหัสลูกค้า (ลูกค้าที่เปลี่ยนชื่อแต่ใช้รหัสเดิม จะไม่ขึ้นซ้ำ)
+            var codes = matches
+                .Where(x => !string.IsNullOrWhiteSpace(x.Code))
+                .GroupBy(x => x.Code!.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => new { Code = g.Key, Priority = g.Min(x => x.Priority) })
+                .OrderBy(x => x.Priority)
+                .ThenBy(x => x.Code)
+                .Take(20)
+                .ToList();
+
+            // ✅ ชื่อที่แสดง = ชื่อจากบิลล่าสุดของรหัสนั้น
+            var latestNames = await GetLatestSoldToNamesAsync(codes.Select(x => x.Code).ToList());
+
+            var items = codes
+                .Select(x => new
+                {
+                    x.Code,
+                    Name = latestNames.TryGetValue(x.Code, out var name)
+                        ? name
+                        : matches.First(m => string.Equals(m.Code?.Trim(), x.Code, StringComparison.OrdinalIgnoreCase)).Name
+                })
+                .ToList();
+
+            return Ok(items);
+        }
+
+        // ── ชื่อล่าสุดของลูกค้าแต่ละรหัส (จากบิลล่าสุดใน View_MGT_GLC_ALL_Sales) ─────────
+        private async Task<Dictionary<string, string>> GetLatestSoldToNamesAsync(List<string> codes)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (codes.Count == 0) return result;
+
+            var rows = await _context.View_MGT_GLC_ALL_Sales
+                .AsNoTracking()
+                .Where(x => x.SoldToParty != null && x.SoldToName != null &&
+                            codes.Contains(x.SoldToParty))
+                .GroupBy(x => new { x.SoldToParty, x.SoldToName })
+                .Select(g => new
+                {
+                    g.Key.SoldToParty,
+                    g.Key.SoldToName,
+                    LastDate = g.Max(x => x.BillingDocumentDate)
+                })
+                .ToListAsync();
+
+            foreach (var g in rows.GroupBy(x => x.SoldToParty!.Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                var latest = g
+                    .Where(x => !string.IsNullOrWhiteSpace(x.SoldToName))
+                    .OrderByDescending(x => x.LastDate ?? DateTime.MinValue)
+                    .FirstOrDefault();
+                if (latest != null)
+                    result[g.Key] = latest.SoldToName!.Trim();
+            }
+
+            return result;
         }
         [Authorize]
         [HttpPost("SalesOrderFull")]
@@ -3661,10 +3720,18 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                 query = query.Where(x => x.DeliveryDate < request.DeliveryDateTo.Value.Date.AddDays(1));
             if (!string.IsNullOrWhiteSpace(request.SoldToParty))
             {
+                // ✅ หา "รหัสลูกค้า" ที่รหัสหรือชื่อใดชื่อหนึ่ง (รวมชื่อเก่า) ตรงคำค้น
+                //    แล้วดึงทุกบิลของรหัสนั้น — ลูกค้าที่เปลี่ยนชื่อจะไม่หายไปบางปี
                 var kw = $"%{request.SoldToParty.Trim()}%";
-                query = query.Where(x =>
-                    EF.Functions.Like(x.SoldToParty, kw) ||
-                    EF.Functions.Like(x.CustomerFullName, kw));
+                var matchedCodes = _context.MGT_Sale
+                    .AsNoTracking()
+                    .Where(s => s.SoldToParty != null &&
+                                (EF.Functions.Like(s.SoldToParty, kw) ||
+                                 EF.Functions.Like(s.CustomerFullName, kw)))
+                    .Select(s => s.SoldToParty)
+                    .Distinct();
+
+                query = query.Where(x => matchedCodes.Contains(x.SoldToParty));
             }
 
             if (!string.IsNullOrWhiteSpace(request.Material))
@@ -3732,6 +3799,40 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                 })
                 .ToListAsync();
 
+            // ── ชื่อลูกค้าล่าสุดต่อรหัส (รหัสเดียวกัน = แสดงชื่อเดียวกัน ตามบิลล่าสุด) ──────
+            var codesOnPage = salesItems
+                .Where(x => !string.IsNullOrWhiteSpace(x.SoldToParty))
+                .Select(x => x.SoldToParty!)
+                .Distinct()
+                .ToList();
+
+            var latestCustomerName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (codesOnPage.Any())
+            {
+                var nameRows = await _context.MGT_Sale
+                    .AsNoTracking()
+                    .Where(s => s.SoldToParty != null && s.CustomerFullName != null &&
+                                codesOnPage.Contains(s.SoldToParty))
+                    .GroupBy(s => new { s.SoldToParty, s.CustomerFullName })
+                    .Select(g => new
+                    {
+                        g.Key.SoldToParty,
+                        g.Key.CustomerFullName,
+                        LastDate = g.Max(s => s.BillingDocumentDate)
+                    })
+                    .ToListAsync();
+
+                foreach (var g in nameRows.GroupBy(r => r.SoldToParty!.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    var latest = g
+                        .Where(r => !string.IsNullOrWhiteSpace(r.CustomerFullName))
+                        .OrderByDescending(r => r.LastDate ?? DateTime.MinValue)
+                        .FirstOrDefault();
+                    if (latest != null)
+                        latestCustomerName[g.Key] = latest.CustomerFullName!.Trim();
+                }
+            }
+
             // ── JOIN LastPrice จาก View_ProductLastPrice (in-memory) ─────────────
             // ดึง combination CustomerCode + Material ที่ต้องการ
             var customerMaterialPairs = salesItems
@@ -3789,11 +3890,134 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                     .GroupBy(x => x.MaterialGroup)
                     .ToDictionary(g => g.Key, g => g.First().Description ?? "");
             }
+
+            // ── Price/KG = NetAmount ÷ ปริมาณ (KG) — ราคาขายจริงของบรรทัดบิลนั้น ──────────
+            //    แปลงปริมาณเป็น KG ตามลำดับ:
+            //    1) Unit เป็นหน่วยน้ำหนักอยู่แล้ว (KG / G / TO / LB)
+            //    2) Ms_ProductUnitsOfMeasure: Unit → BaseUnit (Numerator/Denominator)
+            //       แล้ว BaseUnit เป็นหน่วยน้ำหนัก หรือมี Alternative Unit ที่เป็นหน่วยน้ำหนัก
+            //    3) Ms_Product.NetWeight (น้ำหนักสุทธิต่อ Base Unit) — แบบเดียวกับ NofReport
+            //    แปลงไม่ได้ → Price/KG เป็นค่าว่าง (ไม่เดา)
+            var materialsOnPage = salesItems
+                .Where(x => !string.IsNullOrWhiteSpace(x.Material))
+                .Select(x => x.Material!.Trim())
+                .Distinct()
+                .ToList();
+
+            var uomLookup = (await _context.Ms_ProductUnitsOfMeasure
+                    .AsNoTracking()
+                    .Where(u => u.Product != null && materialsOnPage.Contains(u.Product))
+                    .Select(u => new { u.Product, u.AlternativeUnit, u.QuantityNumerator, u.QuantityDenominator, u.BaseUnit })
+                    .ToListAsync())
+                .ToLookup(u => u.Product!.Trim(), StringComparer.OrdinalIgnoreCase);
+
+            var netWeightDict = (await _context.Ms_Product
+                    .AsNoTracking()
+                    .Where(p => p.Product != null && materialsOnPage.Contains(p.Product))
+                    .Select(p => new { p.Product, p.NetWeight, p.WeightUnit })
+                    .ToListAsync())
+                .GroupBy(p => p.Product.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            static string NormUnit(string? u) => (u ?? "").Trim().ToUpperInvariant();
+
+            static double? WeightUnitToKg(string u) => u switch
+            {
+                "KG" or "KGM" => 1.0,
+                "G" or "GRM" => 0.001,
+                "TO" or "TON" or "MT" or "TNE" => 1000.0,
+                "LB" or "LBR" => 0.45359237,
+                _ => null
+            };
+
+            var kgPerUnitCache = new Dictionary<string, double?>(StringComparer.OrdinalIgnoreCase);
+
+            double? KgPerUnit(string? material, string? unit)
+            {
+                var u = NormUnit(unit);
+                if (u.Length == 0) return null;
+
+                // 1) หน่วยน้ำหนักอยู่แล้ว
+                var direct = WeightUnitToKg(u);
+                if (direct.HasValue) return direct;
+
+                var mat = (material ?? "").Trim();
+                if (mat.Length == 0) return null;
+
+                var cacheKey = $"{mat}|{u}";
+                if (kgPerUnitCache.TryGetValue(cacheKey, out var cachedKg)) return cachedKg;
+
+                double? resultKg = null;
+                var rows = uomLookup[mat].ToList();
+                var baseUnit = NormUnit(rows.Select(r => r.BaseUnit).FirstOrDefault(b => !string.IsNullOrWhiteSpace(b)));
+
+                // จำนวน Base Unit ต่อ 1 หน่วยที่ระบุ (SAP: 1 AltUnit = Numerator/Denominator BaseUnit)
+                double? BasePer(string altUnit)
+                {
+                    if (baseUnit.Length > 0 && altUnit == baseUnit) return 1.0;
+                    var r = rows.FirstOrDefault(x => NormUnit(x.AlternativeUnit) == altUnit);
+                    return r != null && r.QuantityNumerator > 0 && r.QuantityDenominator > 0
+                        ? r.QuantityNumerator / r.QuantityDenominator
+                        : null;
+                }
+
+                var basePerUnit = rows.Count > 0 ? BasePer(u) : null;
+
+                if (basePerUnit.HasValue)
+                {
+                    // 2a) Base Unit เป็นหน่วยน้ำหนัก
+                    var baseKg = WeightUnitToKg(baseUnit);
+                    if (baseKg.HasValue)
+                        resultKg = basePerUnit.Value * baseKg.Value;
+
+                    // 2b) มี Alternative Unit ที่เป็นหน่วยน้ำหนัก เช่น KG
+                    if (!resultKg.HasValue)
+                    {
+                        foreach (var r in rows)
+                        {
+                            var wKg = WeightUnitToKg(NormUnit(r.AlternativeUnit));
+                            if (wKg.HasValue && r.QuantityNumerator > 0 && r.QuantityDenominator > 0)
+                            {
+                                var basePerWeightUnit = r.QuantityNumerator!.Value / r.QuantityDenominator!.Value;
+                                resultKg = basePerUnit.Value / basePerWeightUnit * wKg.Value;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // 3) Net Weight ต่อ Base Unit จาก Ms_Product
+                //    (ไม่มีข้อมูล UoM → ถือว่า Unit คือ Base Unit แบบเดียวกับ NofReport)
+                if (!resultKg.HasValue && (basePerUnit.HasValue || rows.Count == 0) &&
+                    netWeightDict.TryGetValue(mat, out var pw) &&
+                    decimal.TryParse(pw.NetWeight, System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out var nw) && nw > 0)
+                {
+                    var wUnitKg = WeightUnitToKg(NormUnit(string.IsNullOrWhiteSpace(pw.WeightUnit) ? "KG" : pw.WeightUnit));
+                    if (wUnitKg.HasValue)
+                        resultKg = (basePerUnit ?? 1.0) * (double)nw * wUnitKg.Value;
+                }
+
+                if (resultKg is <= 0) resultKg = null;
+                kgPerUnitCache[cacheKey] = resultKg;
+                return resultKg;
+            }
+
             // ── Map Response ─────────────────────────────────────────────────────
             var items = salesItems.Select(x =>
             {
                 var key = $"{x.SoldToParty}|{x.Material}";
                 priceDict.TryGetValue(key, out var price);
+
+                double? quantityKg = null;
+                double? pricePerKg = null;
+                var kgPerUnit = KgPerUnit(x.Material, x.Unit);
+                if (kgPerUnit.HasValue && x.Quantity.HasValue && x.Quantity.Value != 0)
+                {
+                    quantityKg = Math.Round(x.Quantity.Value * kgPerUnit.Value, 4);
+                    if (x.NetAmount.HasValue && quantityKg.Value != 0)
+                        pricePerKg = Math.Round((double)x.NetAmount.Value / quantityKg.Value, 4);
+                }
 
                 double? grossMarginPct = null;
                 if (x.NetAmount.HasValue && x.NetAmount.Value != 0 && x.GrossProfit.HasValue)
@@ -3806,7 +4030,10 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                     BillingDocumentDate = x.BillingDocumentDate,
                     DeliveryDate = x.DeliveryDate,
                     SoldToParty = x.SoldToParty,
-                    CustomerFullName = x.CustomerFullName,
+                    CustomerFullName = !string.IsNullOrWhiteSpace(x.SoldToParty) &&
+                                       latestCustomerName.TryGetValue(x.SoldToParty.Trim(), out var latestName)
+                        ? latestName
+                        : x.CustomerFullName,
                     TransactionCurrency = x.TransactionCurrency,
                     ReferenceSDDocument = x.ReferenceSDDocument,
                     SalesGroup = x.SalesGroup,
@@ -3830,6 +4057,10 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                     CustomerGroup = x.CustomerGroup,
                     MaterialGroup1Description = x.MaterialGroupName, // "Construction", "Ink" etc.
                     GrossMarginPct = permission.CanViewCost ? grossMarginPct : null,
+                    // ── คำนวณเอง: NetAmount ÷ QuantityKG ──
+                    QuantityKG = quantityKg,
+                    PricePerKG = pricePerKg,
+                    PricePerKGCurrency = pricePerKg.HasValue ? x.TransactionCurrency : null,
                 };
             }).ToList();
 
@@ -3938,7 +4169,167 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
             return query.Where(x => false);
         }                          
 
+        // ═══════════════════════════════════════════════════════════════════════════
+        // ★ (ชั่วคราว) ตัด ShpgNt ของ PO ที่ถูก cancel/Block ออกจากผล MD04 ★
+        //   ZC_MMI101 บรรทัด 98-99 ตัด ShpgNt เฉพาะ PO ที่รับครบ แต่ไม่ได้ตัด PO ที่ถูกลบ
+        //   → ระหว่างรอทีม SAP แก้ ให้ Dashboard เช็กสดกับ SAP API เอง
+        //     (API_INBOUND_DELIVERY_SRV + API_PURCHASEORDER_PROCESS_SRV ยิงพร้อมกัน, cache 5 นาที)
+        //   - แถว ShpgNt อ้างถึง Inbound Delivery → ดู PO item ที่ delivery item นั้นอ้างถึง
+        //   - แถว ShpgNt อ้างถึงเลข PO ตรง ๆ   → ดู PO item ของ Material/Plant เดียวกัน
+        //   ตัดทิ้งเมื่อ PO item ที่เกี่ยวข้อง "ทุกตัว" เป็น L หรือ S
+        //   แล้วปรับ Available Qty ของแถวถัดไป (Plant เดียวกัน) ให้เหมือน MD04
+        //   ถ้าเช็กไม่ได้ (ไม่มี config / SAP error / timeout) → แสดงตามเดิม หน้าจอไม่พัง
+        //   ★ เมื่อทีม SAP แก้ ZC_MMI101 แล้ว ลบบรรทัดที่เรียก RemoveShpgNtOfCancelledPoAsync ออกได้เลย
+        // ═══════════════════════════════════════════════════════════════════════════
+        private static bool IsShpgNtRow(StockDetailDto row) =>
+            !string.IsNullOrWhiteSpace(row.Element_Type) &&
+            row.Element_Type.Trim().StartsWith("Shpg", StringComparison.OrdinalIgnoreCase);
+
+        // เลขล้วนตัด 0 นำหน้า (SAP บางที่ส่ง "0180000111" บางที่ "180000111")
+        private static string NormDoc(string? v)
+        {
+            var s = (v ?? "").Trim().ToUpperInvariant();
+            return s.Length > 0 && s.All(char.IsDigit) ? s.TrimStart('0') : s;
+        }
+
+        private static string NormItem(string? v)
+        {
+            var s = (v ?? "").Trim();
+            return int.TryParse(s, out var n) ? n.ToString() : s;
+        }
+
+        private static bool IsCancelledCode(string? code) => code == "L" || code == "S";
+
+        /// <summary>แยกเลขเอกสารจาก Document_No / Ref_Doc เช่น "180000123/000010" → doc=180000123, item=10</summary>
+        private static (List<string> Docs, string? ItemNo) ParseShpgNtRefs(StockDetailDto row)
+        {
+            var separators = new[] { '/', ' ', ',', ';' };
+            var docs = new List<string>();
+            string? itemNo = null;
+
+            foreach (var (value, isDocumentNo) in new[] { (row.Document_No, true), (row.Ref_Doc, false) })
+            {
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                var parts = value.Split(separators, StringSplitOptions.RemoveEmptyEntries)
+                                 .Select(p => p.Trim())
+                                 .Where(p => p.Length > 0 && p.All(char.IsLetterOrDigit));
+
+                foreach (var p in parts)
+                {
+                    // เลข item (ตัวเลข ≤ 6 หลัก) ไม่ใช่เลขเอกสาร
+                    if (p.All(char.IsDigit) && p.Length <= 6)
+                    {
+                        if (isDocumentNo && itemNo == null) itemNo = NormItem(p);
+                        continue;
+                    }
+                    docs.Add(NormDoc(p));
+                }
+            }
+            return (docs.Distinct().ToList(), itemNo);
+        }
+
+        private async Task RemoveShpgNtOfCancelledPoAsync(List<StockDetailDto> details)
+        {
+            var shpgRows = details.Where(IsShpgNtRow).ToList();
+            if (!shpgRows.Any()) return;
+
+            if (!_sapService.IsShpgNtCheckConfigured)
+            {
+                Console.WriteLine("[WARN] ShpgNt check: ยังไม่ได้ตั้ง SapConfig:InboundDelivery / SapConfig:PurchaseOrder — แสดงตามเดิม");
+                return;
+            }
+
+            try
+            {
+                var refs = shpgRows.ToDictionary(r => r, ParseShpgNtRefs);
+                var allDocs = refs.Values.SelectMany(v => v.Docs).Distinct().ToList();
+                if (!allDocs.Any()) return;
+
+                var ct = HttpContext?.RequestAborted ?? CancellationToken.None;
+
+                // 1) ยิงพร้อมกัน: เลขไหนเป็น Inbound Delivery (อ้างถึง PO item ไหน) + เลขไหนเป็น PO
+                var inbTask = _sapService.GetInboundDeliveryItemRefsAsync(allDocs, ct);
+                var poTask = _sapService.GetPurchaseOrderItemStatusAsync(allDocs, ct);
+                await Task.WhenAll(inbTask, poTask);
+                var inbItems = inbTask.Result;
+                var poItems = poTask.Result;
+
+                // 2) PO ที่ Inbound Delivery อ้างถึง แต่ยังไม่ได้สถานะ → ยิงเพิ่มเฉพาะที่ขาด
+                var havePo = poItems.Select(p => NormDoc(p.PurchaseOrder)).ToHashSet();
+                var missingPo = inbItems.Select(i => NormDoc(i.PurchaseOrder))
+                    .Where(p => p.Length > 0 && !havePo.Contains(p))
+                    .Distinct()
+                    .ToList();
+                if (missingPo.Any())
+                    poItems.AddRange(await _sapService.GetPurchaseOrderItemStatusAsync(missingPo, ct));
+
+                var poStatus = poItems
+                    .GroupBy(p => $"{NormDoc(p.PurchaseOrder)}|{NormItem(p.PurchaseOrderItem)}")
+                    .ToDictionary(g => g.Key, g => g.First());
+
+                // 3) ตัดสินแต่ละแถว ShpgNt
+                var toRemove = new HashSet<StockDetailDto>();
+                foreach (var row in shpgRows)
+                {
+                    var (docs, itemNo) = refs[row];
+                    var mat = NormDoc(row.Material_Code);
+
+                    // a) อ้างถึง Inbound Delivery → PO item ที่ delivery item นั้นอ้างถึงต้องถูกลบ/Block ทั้งหมด
+                    var dlvItems = inbItems
+                        .Where(i => docs.Contains(NormDoc(i.DeliveryDocument)) &&
+                                    !string.IsNullOrWhiteSpace(i.PurchaseOrder) &&
+                                    (itemNo == null || NormItem(i.DeliveryDocumentItem) == itemNo) &&
+                                    (mat.Length == 0 || NormDoc(i.Material) == mat))
+                        .ToList();
+
+                    bool cancelled;
+                    if (dlvItems.Any())
+                    {
+                        cancelled = dlvItems.All(i =>
+                            poStatus.TryGetValue($"{NormDoc(i.PurchaseOrder)}|{NormItem(i.PurchaseOrderItem)}", out var p) &&
+                            IsCancelledCode(p.DeletionCode?.Trim()));
+                    }
+                    else
+                    {
+                        // b) อ้างถึงเลข PO ตรง ๆ → PO item ของ Material (และ Plant) เดียวกันต้องถูกลบ/Block ทั้งหมด
+                        var related = poItems
+                            .Where(p => docs.Contains(NormDoc(p.PurchaseOrder)) &&
+                                        (mat.Length == 0 || NormDoc(p.Material) == mat) &&
+                                        (string.IsNullOrWhiteSpace(p.Plant) || string.IsNullOrWhiteSpace(row.Plant) ||
+                                         string.Equals(p.Plant.Trim(), row.Plant.Trim(), StringComparison.OrdinalIgnoreCase)))
+                            .ToList();
+                        cancelled = related.Any() && related.All(p => IsCancelledCode(p.DeletionCode?.Trim()));
+                    }
+
+                    if (cancelled) toRemove.Add(row);
+                }
+
+                if (!toRemove.Any()) return;
+
+                // ปรับ Available Qty: แถวหลัง ShpgNt ที่ตัดทิ้ง (Plant เดียวกัน) ลดลงเท่ากับจำนวนที่ตัด
+                var adjust = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+                foreach (var row in details)
+                {
+                    var plantKey = row.Plant?.Trim() ?? "";
+                    if (toRemove.Contains(row))
+                    {
+                        adjust[plantKey] = adjust.GetValueOrDefault(plantKey) + row.Receipt_Reqmt_Qty;
+                        continue;
+                    }
+                    if (adjust.TryGetValue(plantKey, out var a) && a != 0)
+                        row.available_qty -= a;
+                }
+
+                details.RemoveAll(toRemove.Contains);
+
+                foreach (var r in toRemove)
+                    Console.WriteLine($"[ShpgNt] ตัดออก (PO cancel/Block): Doc={r.Document_No} Ref={r.Ref_Doc} " +
+                                      $"Material={r.Material_Code} Plant={r.Plant} Qty={r.Receipt_Reqmt_Qty}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[WARN] ShpgNt check ไม่สำเร็จ — แสดงตามเดิม: {ex.Message}");
+            }
+        }
     }
-
-
 }

@@ -1,0 +1,1095 @@
+﻿@namespace Mgt.Lit.WebFront.Pages
+@page "/nof-report/{View}"
+@layout AppLayout
+@rendermode InteractiveServer
+@inject IJSRuntime JS
+@using ClosedXML.Excel
+@using System.Globalization
+@using Mgt.Lit.Core.DTOs.SalesByTransaction
+@using Mgt.Lit.WebFront.Components.Layout.MainLay
+@using Mgt.Lit.WebFront.Services
+@inject ISalesByTransactionService SbtService
+@inject INofReportService NofReportService
+@inject Mgt.Lit.WebFront.Auth.AuthState AuthState
+@inject NavigationManager Nav
+@inject Mgt.Lit.WebFront.Services.UiState UiState
+@inject DownloadLogService DownloadLogSvc
+@implements IAsyncDisposable
+
+<div class="so-page-wrapper">
+
+    @* --- Header --- *@
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4 gap-2">
+        <div class="d-flex align-items-center flex-wrap gap-3">
+            <h2 class="page-title mb-0">Sales Report</h2>
+            <SalesReportTabs Disabled="isLoading" />
+        </div>
+        <div class="date-badge">@DateTime.Now.ToString("dd MMM yyyy")</div>
+    </div>
+
+    @* --- Filter Card --- *@
+    <div class="filter-card-modern shadow-sm mb-4">
+        <div class="sbt-filter-row">
+
+            <div class="sbt-f-date">
+                <label class="modern-label">Billing Date</label>
+                <input id="dateRange"
+                       class="form-control modern-input @(!string.IsNullOrEmpty(dateRangeError) ? "is-invalid" : "")"
+                       placeholder="Select date range"
+                       autocomplete="off" />
+                @if (!string.IsNullOrEmpty(dateRangeError))
+                {
+                    <span class="text-danger small">@dateRangeError</span>
+                }
+            </div>
+
+            @* ช่องค้นหาแบบเดียวกับ Product Group ของ Sales Report (พิมพ์ ≥ 2 ตัวอักษร แล้วเลือกจากรายการ) *@
+            <div class="sbt-f-select">
+                <SbtAutoComplete @ref="pgBox"
+                                 Label="Product Group"
+                                 Placeholder="Choose Product Group"
+                                 Search="SearchProductGroups"
+                                 FreeTextFirstToken="true" />
+            </div>
+
+            <div class="sbt-f-select">
+                <SbtAutoComplete @ref="txBox"
+                                 Label="@T("SalespersonTx")"
+                                 Placeholder="@T("ChooseSalesperson")"
+                                 Search="SearchSalespersons" />
+            </div>
+
+            <div class="sbt-f-select">
+                <SbtAutoComplete @ref="ownerBox"
+                                 Label="@T("CurrentOwner")"
+                                 Placeholder="@T("ChooseSalesperson")"
+                                 Search="SearchOwners" />
+            </div>
+
+            <div class="sbt-f-run">
+                <button class="btn btn-search-pill w-100" disabled="@isLoading" @onclick="RunSearch">
+                    @if (isLoading)
+                    {
+                        <span class="spinner-border spinner-border-sm"></span>
+                    }
+                    else
+                    {
+                        <span><i class="bi bi-search me-1"></i> @T("Run")</span>
+                    }
+                </button>
+            </div>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(errorMessage))
+    {
+        <div class="alert alert-danger rounded-4">@errorMessage</div>
+    }
+
+    @* --- KPI --- *@
+    @if (CurrentTotals is { } t)
+    {
+        <div class="sbt-kpis mb-4">
+            <div class="sbt-kpi">
+                <div class="sbt-kpi-label">Net Sales (THB)</div>
+                <div class="sbt-kpi-value">@Money(t.NetSales)</div>
+            </div>
+            @if (canViewCost)
+            {
+                <div class="sbt-kpi">
+                    <div class="sbt-kpi-label">Gross Profit</div>
+                    <div class="sbt-kpi-value">@Money(t.GrossProfit)</div>
+                </div>
+                <div class="sbt-kpi">
+                    <div class="sbt-kpi-label">GP Margin</div>
+                    <div class="sbt-kpi-value">@Pct(t.GpPercent)</div>
+                </div>
+            }
+            <div class="sbt-kpi">
+                <div class="sbt-kpi-label">Quantity (KG)</div>
+                <div class="sbt-kpi-value">@Money(t.QuantityKg)</div>
+            </div>
+            <div class="sbt-kpi">
+                <div class="sbt-kpi-label">Transactions</div>
+                <div class="sbt-kpi-value">@t.Transactions.ToString("N0")</div>
+            </div>
+            <div class="sbt-kpi">
+                <div class="sbt-kpi-label">Customers / Materials</div>
+                <div class="sbt-kpi-value">@t.Customers.ToString("N0") / @t.Materials.ToString("N0")</div>
+            </div>
+        </div>
+    }
+
+    @* --- Table --- *@
+    <div class="table-card-container shadow-sm position-relative">
+
+        @* ระหว่างโหลด: บังตารางไว้ กันกดแถว/breadcrumb/เปลี่ยนหน้าซ้อน *@
+        @if (isLoading)
+        {
+            <div class="sbt-loading">
+                <div class="spinner-border text-success" role="status"></div>
+                <div class="mt-2 small fw-semibold">@T("Loading")</div>
+            </div>
+        }
+
+        @* Breadcrumb ของการเจาะลึก *@
+        <div class="sbt-crumbs">
+            <button type="button" class="sbt-crumb @(drill.Count == 0 ? "current" : "")" @onclick="() => GoToLevel(0)">
+                @T("All_" + Hierarchy[_view][0])
+            </button>
+            @for (var i = 0; i < drill.Count; i++)
+            {
+                var idx = i + 1;
+                var step = drill[i];
+                <i class="bi bi-chevron-right sbt-crumb-sep"></i>
+                <button type="button" class="sbt-crumb @(idx == drill.Count ? "current" : "")" @onclick="() => GoToLevel(idx)">
+                    @step.Label
+                </button>
+            }
+            <span class="sbt-level-hint">
+                @T("Showing") @T("Dim_" + (CurrentDim ?? "transaction"))
+                @if (CurrentDim != null)
+                {
+                    <span class="ms-1">· @T("ClickToDrill")</span>
+                }
+            </span>
+        </div>
+
+        <div class="table-responsive flex-grow-1">
+            @if (CurrentDim != null)
+            {
+                var cols = SummaryCols;
+                <table class="table modern-table mb-0 sbt-table">
+                    <thead>
+                        <tr>
+                            @foreach (var c in cols)
+                            {
+                                <th class="@(c.Numeric ? "text-end" : "")" @onclick="() => ToggleSort(c.Key)">
+                                    @c.Header
+                                    @if (sortKey == c.Key)
+                                    {
+                                        <i class="bi @(sortDesc ? "bi-caret-down-fill" : "bi-caret-up-fill") ms-1"></i>
+                                    }
+                                </th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (summary != null && summary.Rows.Any())
+                        {
+                            @foreach (var r in SortedRows)
+                            {
+                                <tr class="sbt-row" @onclick="() => DrillInto(r)">
+                                    @foreach (var c in cols)
+                                    {
+                                        if (c.Key == "contrib")
+                                        {
+                                            <td class="text-end">
+                                                <div class="sbt-contrib">
+                                                    <div class="sbt-bar"><span style="width:@BarWidth(r.ContributionPercent)%"></span></div>
+                                                    <span>@c.Display(r)</span>
+                                                </div>
+                                            </td>
+                                        }
+                                        else
+                                        {
+                                            <td class="@(c.Numeric ? "text-end" : "") @(c.Key is "name" or "code" ? "fw-semibold" : "")">@c.Display(r)</td>
+                                        }
+                                    }
+                                </tr>
+                            }
+                        }
+                        else if (!isLoading)
+                        {
+                            <tr><td colspan="@cols.Count" class="text-center py-5">@T(hasRun ? "NoData" : "PressRun")</td></tr>
+                        }
+                    </tbody>
+                    @if (summary != null && summary.Rows.Any())
+                    {
+                        <tfoot>
+                            <tr class="sbt-total">
+                                @for (var i = 0; i < cols.Count; i++)
+                                {
+                                    var c = cols[i];
+                                    <td class="@(c.Numeric ? "text-end" : "")">@(i == 0 ? "Grand Total" : SummaryFooter(c.Key))</td>
+                                }
+                            </tr>
+                        </tfoot>
+                    }
+                </table>
+            }
+            else
+            {
+                var cols = TxnCols;
+                <table class="table modern-table mb-0 sbt-table">
+                    <thead>
+                        <tr>
+                            @foreach (var c in cols)
+                            {
+                                <th class="@(c.Numeric ? "text-end" : "")">@c.Header</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (txn != null && txn.Items.Any())
+                        {
+                            @foreach (var r in txn.Items)
+                            {
+                                <tr>
+                                    @foreach (var c in cols)
+                                    {
+                                        <td class="@(c.Numeric ? "text-end" : "")">@c.Display(r)</td>
+                                    }
+                                </tr>
+                            }
+                        }
+                        else if (!isLoading)
+                        {
+                            <tr><td colspan="@cols.Count" class="text-center py-5">@T("NoData")</td></tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+
+        <div class="table-footer-pagination d-flex justify-content-between align-items-center">
+            @if (CurrentDim != null)
+            {
+                <div class="text-muted small">Results: @(summary?.Rows.Count ?? 0)</div>
+            }
+            else
+            {
+                <div class="text-muted small">Results: @(txn?.TotalCount ?? 0)</div>
+                <div class="d-flex align-items-center gap-2">
+                    <button class="btn btn-sm btn-light rounded-pill" disabled="@(isLoading || txnPage <= 1)" @onclick="PrevPage">
+                        <i class="bi bi-chevron-left"></i>
+                    </button>
+                    <span class="small text-muted">@txnPage / @TxnTotalPages</span>
+                    <button class="btn btn-sm btn-light rounded-pill" disabled="@(isLoading || txnPage >= TxnTotalPages)" @onclick="NextPage">
+                        <i class="bi bi-chevron-right"></i>
+                    </button>
+                </div>
+            }
+        </div>
+    </div>
+
+    @* --- หมายเหตุ --- *@
+    <div class="sbt-notes mt-3">
+        <div><i class="bi bi-info-circle me-1"></i>@T("NoteContribution")</div>
+        <div><i class="bi bi-info-circle me-1"></i>@T("NoteSalesperson")</div>
+        <div><i class="bi bi-info-circle me-1"></i>@T("NoteMgtOnly")</div>
+        @if (canViewCost && (CurrentTotals?.ZeroCostLines ?? 0) > 0)
+        {
+            <div class="text-warning-emphasis">
+                <i class="bi bi-exclamation-triangle me-1"></i>
+                @(string.Format(T("NoteZeroCost"), CurrentTotals!.ZeroCostLines.ToString("N0")))
+            </div>
+        }
+    </div>
+
+    @* --- Export --- *@
+    <div class="d-flex justify-content-end mt-4">
+        <button class="btn btn-export-pill shadow-sm" disabled="@(isLoading || !HasData)" @onclick="ExportData">
+            <i class="bi bi-file-earmark-excel-fill me-2"></i> @T("ExportAs") Excel
+        </button>
+    </div>
+</div>
+
+<style>
+    .sbt-filter-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 1rem;
+    }
+    .sbt-f-date   { flex: 0 0 255px; }
+    .sbt-f-select { flex: 1 1 170px; max-width: 260px; }
+    .sbt-f-run    { flex: 0 0 170px; margin-left: auto; }
+
+    @@media (max-width: 767.98px) {
+        .sbt-f-date, .sbt-f-select, .sbt-f-run { flex: 1 1 100%; max-width: none; margin-left: 0; }
+    }
+
+    .sbt-kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 1rem;
+    }
+    .sbt-kpi {
+        background: #fff;
+        border-radius: 20px;
+        padding: 1rem 1.25rem;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.03);
+    }
+    .sbt-kpi-label {
+        font-size: .72rem;
+        font-weight: 700;
+        color: #6b7280;
+        text-transform: uppercase;
+        letter-spacing: .05em;
+    }
+    .sbt-kpi-value { font-size: 1.35rem; font-weight: 800; color: #1f2937; margin-top: 2px; }
+
+    .sbt-crumbs {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: 1rem 1.5rem .5rem;
+    }
+    .sbt-crumb {
+        border: 0;
+        background: #f1f5f2;
+        color: #2e7d32;
+        border-radius: 999px;
+        padding: 4px 14px;
+        font-size: .85rem;
+        font-weight: 600;
+    }
+    .sbt-crumb.current { background: #4caf50; color: #fff; }
+    .sbt-crumb-sep { color: #9ca3af; font-size: .8rem; }
+    .sbt-level-hint { margin-left: auto; color: #9ca3af; font-size: .8rem; }
+
+    .sbt-table th { cursor: pointer; white-space: nowrap; }
+    .sbt-table td { white-space: nowrap; }
+    .sbt-table th, .sbt-table td { padding-left: .65rem !important; padding-right: .65rem !important; }
+    .sbt-row { cursor: pointer; }
+    .sbt-row:hover td { background: #f6fbf6 !important; }
+    .sbt-total td { font-weight: 700; background: #f8faf8; border-top: 2px solid #e5e7eb; }
+
+    .sbt-contrib { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+    .sbt-bar { width: 70px; height: 6px; background: #edf2ee; border-radius: 99px; overflow: hidden; }
+    .sbt-bar span { display: block; height: 100%; background: #4caf50; border-radius: 99px; }
+
+    .sbt-loading {
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255,255,255,.7);
+        border-radius: inherit;
+        color: #2e7d32;
+        cursor: progress;
+    }
+
+    .sbt-notes { color: #6b7280; font-size: .8rem; display: grid; gap: 2px; }
+</style>
+
+@code {
+    [Parameter] public string? View { get; set; }
+
+    // ── Hierarchy การเจาะลึกของแต่ละมุมมอง (ระดับสุดท้าย = รายการ Billing) ──────────
+    private static readonly Dictionary<string, string[]> Hierarchy = new()
+    {
+        [SbtDimensions.Salesperson] = new[] { SbtDimensions.Salesperson, SbtDimensions.Customer, SbtDimensions.Material },
+        [SbtDimensions.Material] = new[] { SbtDimensions.Material, SbtDimensions.Customer, SbtDimensions.Salesperson },
+        [SbtDimensions.Customer] = new[] { SbtDimensions.Customer, SbtDimensions.Material, SbtDimensions.Salesperson },
+    };
+
+    private const int TxnPageSize = 200;
+    private const int ExportPageSize = 5000;
+
+    private sealed record DrillStep(string Dim, string Key, string Label);
+
+    // ── State ──────────────────────────────────────────────────────────────────
+    private string _view = SbtDimensions.Salesperson;
+    private bool _viewInitialized;
+    private readonly List<DrillStep> drill = new();
+
+    private SbtOptionsResponse options = new();
+    private string selectedProductGroup = "";
+    private string selectedTx = "";
+    private string selectedOwner = "";
+    private SbtAutoComplete? pgBox;
+    private SbtAutoComplete? txBox;
+    private SbtAutoComplete? ownerBox;
+
+    private DateTime? DateFrom;
+    private DateTime? DateTo;
+    private string? dateRangeError;
+    private string? errorMessage;
+
+    private SbtSummaryResponse? summary;
+    private SbtTransactionsResponse? txn;
+    private int txnPage = 1;
+    private bool canViewCost;
+    private bool hasRun;
+    private bool isLoading;
+    private bool _isDisposed;
+
+    private string sortKey = "net";
+    private bool sortDesc = true;
+
+    private IJSObjectReference? _jsModule;
+    private DotNetObjectReference<SalesByTransaction>? _dotNetRef;
+    private CancellationTokenSource? _loadCts;
+
+    private string? CurrentDim => drill.Count < Hierarchy[_view].Length ? Hierarchy[_view][drill.Count] : null;
+    private SbtTotals? CurrentTotals => CurrentDim != null ? summary?.Totals : txn?.Totals;
+    private bool HasData => CurrentDim != null ? summary?.Rows.Any() == true : txn?.Items.Any() == true;
+    private int TxnTotalPages => Math.Max(1, (int)Math.Ceiling((txn?.TotalCount ?? 0) / (double)TxnPageSize));
+
+    // ── Lifecycle ──────────────────────────────────────────────────────────────
+
+    protected override void OnInitialized()
+    {
+        UiState.Changed += OnUiChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var v = SbtDimensions.Normalize(View);
+        if (v == null)
+        {
+            Nav.NavigateTo("/nof-report/salesperson", replace: true);
+            return;
+        }
+
+        if (_viewInitialized && v == _view) return;
+
+        // เปลี่ยนแท็บ → เริ่มที่ระดับบนสุดของมุมมองใหม่ (คงตัวกรองเดิมไว้)
+        _view = v;
+        _viewInitialized = true;
+        drill.Clear();
+        summary = null;
+        txn = null;
+        ResetSort();
+
+        if (hasRun) await LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _isDisposed) return;
+
+        await AuthState.InitializeAsync();
+        if (string.IsNullOrWhiteSpace(AuthState.Token)) return;
+
+        await UiState.InitAsync();
+
+        try
+        {
+            _jsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/site.js");
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await _jsModule.InvokeVoidAsync("initDateRange", _dotNetRef);
+        }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+
+        try
+        {
+            options = await SbtService.GetOptionsAsync();
+        }
+        catch (UnauthorizedAccessException) { Nav.NavigateTo("/", replace: true); return; }
+        catch (Exception ex) { errorMessage = ErrorText(ex); }
+
+        if (!_isDisposed) await InvokeAsync(StateHasChanged);
+    }
+
+    private void OnUiChanged()
+    {
+        if (!_isDisposed) _ = InvokeAsync(StateHasChanged);
+    }
+
+    // ── Date range (เรียกจาก site.js เหมือน Sales Report) ──────────────────────
+    [JSInvokable]
+    public void SetDateRange(string start, string end)
+    {
+        if (string.IsNullOrEmpty(start) || string.IsNullOrEmpty(end))
+        {
+            DateFrom = null; DateTo = null;
+        }
+        else
+        {
+            if (DateTime.TryParse(start, out var s)) DateFrom = s;
+            if (DateTime.TryParse(end, out var e)) DateTo = e;
+        }
+
+        ClearData();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void ClearDateRange()
+    {
+        DateFrom = null; DateTo = null;
+        ClearData();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void ClearData()
+    {
+        summary = null;
+        txn = null;
+        drill.Clear();
+        hasRun = false;
+    }
+
+    // ── Search / Drill ─────────────────────────────────────────────────────────
+
+    private async Task RunSearch()
+    {
+        dateRangeError = null;
+
+        // อ่านค่าจากช่องค้นหา ณ ตอนกด Run (drill down / เปลี่ยนหน้า / export ใช้ค่าชุดนี้)
+        pgBox?.Commit();
+        txBox?.Commit();
+        ownerBox?.Commit();
+        selectedProductGroup = pgBox?.CurrentValue ?? "";
+        selectedTx = txBox?.CurrentValue ?? "";
+        selectedOwner = ownerBox?.CurrentValue ?? "";
+
+        if (_jsModule is not null)
+        {
+            try
+            {
+                var val = await _jsModule.InvokeAsync<string>("getDateRangeValue");
+                if (string.IsNullOrWhiteSpace(val)) { DateFrom = null; DateTo = null; }
+            }
+            catch { }
+        }
+
+        if (DateFrom is null || DateTo is null)
+        {
+            dateRangeError = "Please select Billing Date range";
+            ClearData();
+            return;
+        }
+
+        drill.Clear();
+        txnPage = 1;
+        hasRun = true;
+        ResetSort();
+        await LoadAsync();
+    }
+
+    private async Task DrillInto(SbtSummaryRow r)
+    {
+        var dim = CurrentDim;
+        if (dim == null || isLoading) return;
+
+        var label = dim == SbtDimensions.Salesperson
+            ? (r.Name ?? T("Unassigned"))
+            : string.Join(" ", new[] { r.Code, r.Name }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        if (string.IsNullOrWhiteSpace(label)) label = T("Unassigned");
+
+        drill.Add(new DrillStep(dim, r.Key, label));
+        txnPage = 1;
+        ResetSort();
+        await LoadAsync();
+    }
+
+    private async Task GoToLevel(int level)
+    {
+        if (isLoading || level == drill.Count || !hasRun) return;
+        drill.RemoveRange(level, drill.Count - level);
+        txnPage = 1;
+        ResetSort();
+        await LoadAsync();
+    }
+
+    private async Task PrevPage()
+    {
+        if (txnPage <= 1 || isLoading) return;
+        txnPage--;
+        await LoadAsync();
+    }
+
+    private async Task NextPage()
+    {
+        if (txnPage >= TxnTotalPages || isLoading) return;
+        txnPage++;
+        await LoadAsync();
+    }
+
+    // ── Autocomplete sources ───────────────────────────────────────────────────
+
+    /// <summary>Product Group — ใช้ API เดียวกับช่อง Product Group ของ Sales Report</summary>
+    private async Task<List<SbtAutoComplete.AutoItem>> SearchProductGroups(string keyword, CancellationToken ct)
+    {
+        try
+        {
+            var list = await NofReportService.SearchProductGroupAsync(keyword);
+            return list.Select(x => new SbtAutoComplete.AutoItem(x.Code, x.Name)).ToList();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            Nav.NavigateTo("/", replace: true);
+            return new();
+        }
+    }
+
+    private Task<List<SbtAutoComplete.AutoItem>> SearchSalespersons(string keyword, CancellationToken ct) =>
+        Task.FromResult(FilterNames(options.Salespersons, keyword));
+
+    private Task<List<SbtAutoComplete.AutoItem>> SearchOwners(string keyword, CancellationToken ct) =>
+        Task.FromResult(FilterNames(options.CurrentOwners, keyword));
+
+    private static List<SbtAutoComplete.AutoItem> FilterNames(List<string> source, string keyword) =>
+        source
+            .Where(n => n.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(n => n.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(n => n)
+            .Take(50)
+            .Select(n => new SbtAutoComplete.AutoItem(n, null))
+            .ToList();
+
+    private TReq Fill<TReq>(TReq req) where TReq : SbtFilter
+    {
+        req.DateFrom = DateFrom;
+        req.DateTo = DateTo;
+        req.ProductGroup = NullIfEmpty(selectedProductGroup);
+        req.SalespersonTx = NullIfEmpty(selectedTx);
+        req.CurrentOwner = NullIfEmpty(selectedOwner);
+
+        foreach (var step in drill)
+        {
+            switch (step.Dim)
+            {
+                case SbtDimensions.Salesperson: req.SalespersonTx = step.Key; break;
+                case SbtDimensions.Customer: req.Customer = step.Key; break;
+                case SbtDimensions.Material: req.Material = step.Key; break;
+            }
+        }
+        return req;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_isDisposed || string.IsNullOrWhiteSpace(AuthState.Token)) return;
+
+        _loadCts?.Cancel();
+        _loadCts = new CancellationTokenSource();
+        var ct = _loadCts.Token;
+
+        isLoading = true;
+        errorMessage = null;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            var dim = CurrentDim;
+            if (dim != null)
+            {
+                var result = await SbtService.GetSummaryAsync(Fill(new SbtSummaryRequest { GroupBy = dim }), ct);
+                if (ct.IsCancellationRequested) return;
+                summary = result;
+                txn = null;
+                canViewCost = result.CanViewCost;
+            }
+            else
+            {
+                var result = await SbtService.GetTransactionsAsync(
+                    Fill(new SbtTransactionsRequest { Page = txnPage, PageSize = TxnPageSize }), ct);
+                if (ct.IsCancellationRequested) return;
+                txn = result;
+                summary = null;
+                canViewCost = result.CanViewCost;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return; // ถูกยกเลิกเพราะมีการโหลดชุดใหม่แทน — ชุดใหม่จะปิด spinner เอง
+        }
+        catch (OperationCanceledException)
+        {
+            // ไม่ได้ยกเลิกเอง = HttpClient timeout → แจ้งผู้ใช้ ไม่ปล่อยให้ตารางว่างเงียบ ๆ
+            errorMessage = T("Timeout");
+        }
+        catch (UnauthorizedAccessException) { Nav.NavigateTo("/", replace: true); return; }
+        catch (Exception ex) { errorMessage = ErrorText(ex); }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                isLoading = false;
+                if (!_isDisposed) await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private string ErrorText(Exception ex) =>
+        ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden }
+            ? T("Forbidden")
+            : $"{T("LoadError")} ({ex.Message})";
+
+    // ── Columns ────────────────────────────────────────────────────────────────
+
+    private sealed record Col<TRow>(
+        string Key,
+        string Header,
+        bool Numeric,
+        Func<TRow, object?> Value,
+        Func<TRow, string> Display,
+        string? ExcelFormat = null,
+        bool CostOnly = false);
+
+    private List<Col<SbtSummaryRow>> SummaryCols
+    {
+        get
+        {
+            var name = new Col<SbtSummaryRow>("name", "", false, r => r.Name, r => r.Name ?? T("Unassigned"));
+            var customers = new Col<SbtSummaryRow>("customers", "Customers", true, r => r.Customers, r => r.Customers.ToString("N0"), "#,##0");
+            var materials = new Col<SbtSummaryRow>("materials", "Materials", true, r => r.Materials, r => r.Materials.ToString("N0"), "#,##0");
+            var salespersons = new Col<SbtSummaryRow>("salespersons", "Salespersons", true, r => r.Salespersons, r => r.Salespersons.ToString("N0"), "#,##0");
+            var transactions = new Col<SbtSummaryRow>("transactions", "Transactions", true, r => r.Transactions, r => r.Transactions.ToString("N0"), "#,##0");
+            var qty = new Col<SbtSummaryRow>("qtyKg", "Quantity (KG)", true, r => r.QuantityKg, r => Money(r.QuantityKg), "#,##0.00");
+            var avg = new Col<SbtSummaryRow>("avgPrice", "Avg Price / KG", true, r => r.AvgPricePerKg, r => Money(r.AvgPricePerKg), "#,##0.00");
+            var net = new Col<SbtSummaryRow>("net", "Net Sales (THB)", true, r => r.NetSales, r => Money(r.NetSales), "#,##0.00");
+            var cost = new Col<SbtSummaryRow>("cost", "Cost of Sales", true, r => r.CostOfSales, r => Money(r.CostOfSales), "#,##0.00", true);
+            var gp = new Col<SbtSummaryRow>("gp", "Gross Profit", true, r => r.GrossProfit, r => Money(r.GrossProfit), "#,##0.00", true);
+            var gpPct = new Col<SbtSummaryRow>("gpPct", "GP Margin (%)", true, r => r.GpPercent, r => Pct(r.GpPercent), "0.0\"%\"", true);
+            var contrib = new Col<SbtSummaryRow>("contrib", "Contribution (%)", true, r => r.ContributionPercent, r => Pct(r.ContributionPercent), "0.0\"%\"");
+
+            List<Col<SbtSummaryRow>> cols = CurrentDim switch
+            {
+                SbtDimensions.Salesperson => new()
+                {
+                    name with { Header = T("SalespersonTx") },
+                    new("pgs", "Product Group", false, r => string.Join(", ", r.ProductGroups), r => string.Join(", ", r.ProductGroups)),
+                    customers, materials, transactions, qty, net, cost, gp, gpPct, contrib
+                },
+                SbtDimensions.Material => new()
+                {
+                    new("code", "Material", false, r => r.Code, r => r.Code ?? T("Unassigned")),
+                    name with { Header = "Material Name", Display = r => r.Name ?? "-" },
+                    new("pgs", "Product Group", false, r => string.Join(", ", r.ProductGroups), r => string.Join(", ", r.ProductGroups)),
+                    customers, salespersons, qty, avg, net, cost, gp, gpPct, contrib
+                },
+                _ => new()
+                {
+                    new("code", "Sold-To Party", false, r => r.Code, r => r.Code ?? T("Unassigned")),
+                    name with { Header = "Sold-To Name", Display = r => r.Name ?? "-" },
+                    new("owner", T("CurrentOwner"), false, r => r.CurrentOwner, r => r.CurrentOwner ?? "-"),
+                    new("pgCount", "Product Groups", true, r => r.ProductGroups.Count, r => r.ProductGroups.Count.ToString("N0"), "#,##0"),
+                    materials, transactions, qty, net, gp, gpPct,
+                    new("last", "Last Billing Date", false, r => r.LastBillingDate, r => r.LastBillingDate?.ToString("dd/MM/yyyy") ?? "-", "dd/mm/yyyy"),
+                    contrib
+                }
+            };
+
+            return cols.Where(c => canViewCost || !c.CostOnly).ToList();
+        }
+    }
+
+    private List<Col<SbtTransactionRow>> TxnCols
+    {
+        get
+        {
+            var cols = new List<Col<SbtTransactionRow>>
+            {
+                new("doc", "Billing Document", false, r => r.BillingDocument, r => r.BillingDocument ?? "-"),
+                new("date", "Billing Date", false, r => r.BillingDocumentDate, r => r.BillingDocumentDate?.ToString("dd/MM/yyyy") ?? "-", "dd/mm/yyyy"),
+                new("soldTo", "Sold-To Party", false, r => r.SoldToParty, r => r.SoldToParty ?? "-"),
+                new("soldToName", "Sold-To Name", false, r => r.SoldToName, r => r.SoldToName ?? "-"),
+                new("material", "Material", false, r => r.Material, r => r.Material ?? "-"),
+                new("materialName", "Material Name", false, r => r.MaterialName, r => r.MaterialName ?? "-"),
+                new("pg", "Product Group", false, r => r.ProductGroup, r => r.ProductGroup ?? "-"),
+                new("qty", "Quantity", true, r => r.Quantity, r => Money(r.Quantity), "#,##0.00"),
+                new("unit", "Unit", false, r => r.Unit, r => r.Unit ?? "-"),
+                new("qtyKg", "Quantity (KG)", true, r => r.QuantityKg, r => Money(r.QuantityKg), "#,##0.00"),
+                new("net", "Net Sales (THB)", true, r => r.NetSales, r => Money(r.NetSales), "#,##0.00"),
+                new("cost", "Cost of Sales", true, r => r.CostOfSales, r => Money(r.CostOfSales), "#,##0.00", true),
+                new("gp", "Gross Profit", true, r => r.GrossProfit, r => Money(r.GrossProfit), "#,##0.00", true),
+                new("gpPct", "GP Margin (%)", true, r => r.GpPercent, r => Pct(r.GpPercent), "0.0\"%\"", true),
+                new("tx", T("SalespersonTx"), false, r => r.SalespersonTx, r => r.SalespersonTx ?? T("Unassigned")),
+                new("owner", T("CurrentOwner"), false, r => r.CurrentOwner, r => r.CurrentOwner ?? "-"),
+            };
+            return cols.Where(c => canViewCost || !c.CostOnly).ToList();
+        }
+    }
+
+    private IEnumerable<SbtSummaryRow> SortedRows
+    {
+        get
+        {
+            if (summary == null) return Enumerable.Empty<SbtSummaryRow>();
+            var col = SummaryCols.FirstOrDefault(c => c.Key == sortKey);
+            if (col == null) return summary.Rows;
+            return sortDesc
+                ? summary.Rows.OrderByDescending(col.Value, NullSafeComparer.Instance)
+                : summary.Rows.OrderBy(col.Value, NullSafeComparer.Instance);
+        }
+    }
+
+    private void ToggleSort(string key)
+    {
+        if (sortKey == key) sortDesc = !sortDesc;
+        else { sortKey = key; sortDesc = true; }
+    }
+
+    private void ResetSort()
+    {
+        sortKey = "net";
+        sortDesc = true;
+    }
+
+    private sealed class NullSafeComparer : IComparer<object?>
+    {
+        public static readonly NullSafeComparer Instance = new();
+
+        public int Compare(object? a, object? b)
+        {
+            if (a is null && b is null) return 0;
+            if (a is null) return -1;
+            if (b is null) return 1;
+            if (a is string sa && b is string sb)
+                return string.Compare(sa, sb, StringComparison.CurrentCultureIgnoreCase);
+            return Comparer<object>.Default.Compare(a, b);
+        }
+    }
+
+    /// <summary>แถว Grand Total — ใช้ยอดรวมจาก API (นับ distinct ลูกค้า/สินค้า/คนขายถูกต้อง ไม่ใช่ผลบวกของแถว)</summary>
+    private string SummaryFooter(string key)
+    {
+        var t = summary?.Totals;
+        if (t == null) return "";
+        return key switch
+        {
+            "customers" => t.Customers.ToString("N0"),
+            "materials" => t.Materials.ToString("N0"),
+            "salespersons" => t.Salespersons.ToString("N0"),
+            "transactions" => t.Transactions.ToString("N0"),
+            "qtyKg" => Money(t.QuantityKg),
+            "avgPrice" => t.QuantityKg > 0 ? Money(Math.Round(t.NetSales / t.QuantityKg, 2)) : "-",
+            "net" => Money(t.NetSales),
+            "cost" => Money(t.CostOfSales),
+            "gp" => Money(t.GrossProfit),
+            "gpPct" => Pct(t.GpPercent),
+            "contrib" => t.NetSales != 0 ? Pct(100m) : "-",
+            _ => ""
+        };
+    }
+
+    private object? SummaryFooterValue(string key)
+    {
+        var t = summary?.Totals;
+        if (t == null) return null;
+        return key switch
+        {
+            "customers" => t.Customers,
+            "materials" => t.Materials,
+            "salespersons" => t.Salespersons,
+            "transactions" => t.Transactions,
+            "qtyKg" => t.QuantityKg,
+            "avgPrice" => t.QuantityKg > 0 ? Math.Round(t.NetSales / t.QuantityKg, 2) : null,
+            "net" => t.NetSales,
+            "cost" => t.CostOfSales,
+            "gp" => t.GrossProfit,
+            "gpPct" => t.GpPercent,
+            "contrib" => t.NetSales != 0 ? 100m : null,
+            _ => null
+        };
+    }
+
+    // ── Export (ค่าตรงกับตารางบนจอ) ──────────────────────────────────────────────
+
+    private async Task ExportData()
+    {
+        if (!HasData) return;
+
+        try
+        {
+            isLoading = true;
+            await InvokeAsync(StateHasChanged);
+
+            var levelName = CurrentDim ?? "transaction";
+            var fileName = $"SalesBy{Capitalize(_view)}_{Capitalize(levelName)}_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx";
+            await DownloadLogSvc.LogDownloadAsync(AuthState.Permission?.Username ?? "", fileName);
+
+            using var wb = new XLWorkbook();
+            var ws = wb.Worksheets.Add("Sales by " + Capitalize(_view));
+
+            int lastRow;
+            int colCount;
+
+            if (CurrentDim != null)
+            {
+                var cols = SummaryCols;
+                colCount = cols.Count;
+                WriteHeader(ws, cols.Select(c => c.Header).ToList());
+
+                var row = 2;
+                foreach (var r in SortedRows)
+                {
+                    for (var i = 0; i < cols.Count; i++)
+                        WriteCell(ws.Cell(row, i + 1), cols[i].Value(r), cols[i].ExcelFormat);
+                    row++;
+                }
+
+                ws.Cell(row, 1).Value = "Grand Total";
+                for (var i = 1; i < cols.Count; i++)
+                    WriteCell(ws.Cell(row, i + 1), SummaryFooterValue(cols[i].Key), cols[i].ExcelFormat);
+
+                var total = ws.Range(row, 1, row, colCount);
+                total.Style.Font.Bold = true;
+                total.Style.Fill.BackgroundColor = XLColor.FromArgb(68, 114, 196);
+                total.Style.Font.FontColor = XLColor.White;
+                lastRow = row;
+            }
+            else
+            {
+                var cols = TxnCols;
+                colCount = cols.Count;
+                WriteHeader(ws, cols.Select(c => c.Header).ToList());
+
+                var all = await GetAllTransactionsAsync();
+                var row = 2;
+                foreach (var r in all)
+                {
+                    for (var i = 0; i < cols.Count; i++)
+                        WriteCell(ws.Cell(row, i + 1), cols[i].Value(r), cols[i].ExcelFormat);
+                    row++;
+                }
+                lastRow = Math.Max(1, row - 1);
+            }
+
+            ws.Range(1, 1, lastRow, colCount).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
+            ws.Range(1, 1, lastRow, colCount).Style.Border.InsideBorder = XLBorderStyleValues.Hair;
+            ws.Columns(1, colCount).AdjustToContents();
+            foreach (var c in ws.Columns(1, colCount))
+                if (c.Width > 60) c.Width = 60;
+            ws.SheetView.FreezeRows(1);
+
+            using var ms = new MemoryStream();
+            wb.SaveAs(ms);
+            var base64 = Convert.ToBase64String(ms.ToArray());
+
+            if (_jsModule is not null && !_isDisposed)
+            {
+                try
+                {
+                    await _jsModule.InvokeVoidAsync("downloadFileFromBytes", fileName,
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", base64);
+                }
+                catch (JSDisconnectedException) { }
+                catch (TaskCanceledException) { }
+            }
+        }
+        catch (UnauthorizedAccessException) { Nav.NavigateTo("/", replace: true); }
+        catch (Exception ex) { errorMessage = ErrorText(ex); }
+        finally
+        {
+            isLoading = false;
+            if (!_isDisposed) await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task<List<SbtTransactionRow>> GetAllTransactionsAsync()
+    {
+        var all = new List<SbtTransactionRow>();
+        var page = 1;
+        while (!_isDisposed)
+        {
+            var result = await SbtService.GetTransactionsAsync(
+                Fill(new SbtTransactionsRequest { Page = page, PageSize = ExportPageSize }));
+            if (result.Items.Count == 0) break;
+            all.AddRange(result.Items);
+            if (all.Count >= result.TotalCount) break;
+            page++;
+        }
+        return all;
+    }
+
+    private static void WriteHeader(IXLWorksheet ws, List<string> headers)
+    {
+        for (var i = 0; i < headers.Count; i++)
+            ws.Cell(1, i + 1).Value = headers[i];
+
+        var header = ws.Range(1, 1, 1, headers.Count);
+        header.Style.Font.Bold = true;
+        header.Style.Fill.BackgroundColor = XLColor.FromArgb(68, 114, 196);
+        header.Style.Font.FontColor = XLColor.White;
+        header.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+    }
+
+    private static void WriteCell(IXLCell cell, object? value, string? format)
+    {
+        switch (value)
+        {
+            case null:
+                cell.Value = "-";
+                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+                return;
+            case decimal d: cell.Value = (double)d; break;
+            case int i: cell.Value = (double)i; break;
+            case DateTime dt: cell.Value = dt; break;
+            default: cell.Value = value.ToString(); break;
+        }
+        if (!string.IsNullOrEmpty(format)) cell.Style.NumberFormat.Format = format;
+    }
+
+    // ── Format helpers ─────────────────────────────────────────────────────────
+
+    private static string Money(decimal? v) => v.HasValue ? v.Value.ToString("N2") : "-";
+    private static string Pct(decimal? v) => v.HasValue ? v.Value.ToString("N1") + "%" : "-";
+    private static string NullIfEmpty(string? s) => string.IsNullOrWhiteSpace(s) ? null! : s.Trim();
+    private static string Capitalize(string s) => string.IsNullOrEmpty(s) ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    private static string BarWidth(decimal pct) =>
+        Math.Clamp(pct, 0m, 100m).ToString("0.##", CultureInfo.InvariantCulture);
+
+    // ── i18n ───────────────────────────────────────────────────────────────────
+
+    // หน้านี้แสดงผลเป็นภาษาอังกฤษทั้งหมด (ไม่ขึ้นกับภาษาที่ผู้ใช้เลือก)
+    private string T(string key) =>
+        (Text.TryGetValue("en", out var dict) && dict.TryGetValue(key, out var v)) ? v : key;
+
+    private static readonly Dictionary<string, Dictionary<string, string>> Text = new()
+    {
+        ["en"] = new()
+        {
+            ["Run"] = "Run",
+            ["All"] = "All",
+            ["SalespersonTx"] = "Salesperson (at Billing)",
+            ["CurrentOwner"] = "Current Owner",
+            ["ChooseSalesperson"] = "Type a name to search",
+            ["Unassigned"] = "(Unassigned)",
+            ["All_salesperson"] = "All Salespersons",
+            ["All_material"] = "All Materials",
+            ["All_customer"] = "All Customers",
+            ["Showing"] = "Showing:",
+            ["Dim_salesperson"] = "Salespersons",
+            ["Dim_material"] = "Materials",
+            ["Dim_customer"] = "Customers",
+            ["Dim_transaction"] = "Billing Transactions",
+            ["ClickToDrill"] = "click a row to drill down",
+            ["NoData"] = "No data found",
+            ["PressRun"] = "Select Billing Date and press Run",
+            ["ExportAs"] = "Export as",
+            ["Forbidden"] = "You do not have permission to view this report",
+            ["LoadError"] = "Unable to load data",
+            ["Loading"] = "Loading data… please wait",
+            ["Timeout"] = "The request took too long — try a shorter Billing Date range or add a filter.",
+            ["NoteContribution"] = "Contribution % = share of the total for the selected filters (including drill-down).",
+            ["NoteSalesperson"] = "Sales are credited to the Salesperson at billing date — totals per person may differ from the Dashboard / Sales Report, which use the current owner.",
+            ["NoteMgtOnly"] = "MGT data only (GLC not included yet).",
+            ["NoteZeroCost"] = "{0} transaction lines have zero cost — GP% may be overstated."
+        }
+    };
+
+    // ── Dispose ────────────────────────────────────────────────────────────────
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_isDisposed) return;
+        _isDisposed = true;
+        UiState.Changed -= OnUiChanged;
+
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+
+        var module = _jsModule; _jsModule = null;
+        var dotNetRef = _dotNetRef; _dotNetRef = null;
+
+        try { if (module is not null) await module.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+        catch (ObjectDisposedException) { }
+
+        dotNetRef?.Dispose();
+    }
+}
