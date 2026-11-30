@@ -843,8 +843,13 @@
         // ✅ รวมแถวซ้ำข้ามหน้า
         // service group ข้อมูลทีละหน้า ถ้า material+customer เดียวกันถูกตัดคนละหน้า
         // จะได้ 2 แถวที่มีเดือนไม่ครบ ต้อง merge MonthlyQty เข้าด้วยกันก่อนเขียน Excel
+        // ✅ key = รหัสสินค้า + รหัสลูกค้า (ไม่ใช้ชื่อ) — รหัสเดียวกันแต่ชื่อต่างกันจะรวมเป็นแถวเดียว
         return all
-            .GroupBy(r => new { r.Material, r.MaterialName, r.SoldToParty, r.SoldToName })
+            .GroupBy(r => new
+            {
+                Material = (r.Material ?? "").Trim().ToUpperInvariant(),
+                SoldToParty = (r.SoldToParty ?? "").Trim().ToUpperInvariant()
+            })
             .Select(g =>
             {
                 var merged = new Dictionary<string, decimal>();
@@ -855,12 +860,13 @@
                         merged[kv.Key] = cur + kv.Value;
                     }
 
+                var first = g.First();
                 return new NofReportRowDto
                 {
-                    Material = g.Key.Material,
-                    MaterialName = g.Key.MaterialName,
-                    SoldToParty = g.Key.SoldToParty,
-                    SoldToName = g.Key.SoldToName,
+                    Material = first.Material,
+                    MaterialName = g.Select(r => r.MaterialName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? first.MaterialName,
+                    SoldToParty = first.SoldToParty,
+                    SoldToName = g.Select(r => r.SoldToName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? first.SoldToName,
                     MonthlyQty = merged
                 };
             })

@@ -1335,6 +1335,42 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                 })
                 .ToListAsync();
 
+            // ── Step 2.5: ชื่อลูกค้า = ชื่อจากบิลล่าสุดของรหัสนั้น ───────────────────────
+            //    รหัสลูกค้าเดียวกันแต่ชื่อในบิลต่างกัน (เปลี่ยนชื่อ/สะกดต่าง) → แสดงชื่อเดียว และรวมเป็นแถวเดียว
+            //    (แบบเดียวกับ Comprehensive Report)
+            var codesOnPage = salesItems
+                .Where(x => !string.IsNullOrWhiteSpace(x.SoldToParty))
+                .Select(x => x.SoldToParty!)
+                .Distinct()
+                .ToList();
+
+            var latestSoldToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (codesOnPage.Any())
+            {
+                var nameRows = await _context.MGT_Sale
+                    .AsNoTracking()
+                    .Where(s => s.SoldToParty != null && s.SoldtoName != null &&
+                                codesOnPage.Contains(s.SoldToParty))
+                    .GroupBy(s => new { s.SoldToParty, s.SoldtoName })
+                    .Select(g => new
+                    {
+                        g.Key.SoldToParty,
+                        g.Key.SoldtoName,
+                        LastDate = g.Max(s => s.BillingDocumentDate)
+                    })
+                    .ToListAsync();
+
+                foreach (var g in nameRows.GroupBy(r => r.SoldToParty!.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    var latest = g
+                        .Where(r => !string.IsNullOrWhiteSpace(r.SoldtoName))
+                        .OrderByDescending(r => r.LastDate ?? DateTime.MinValue)
+                        .FirstOrDefault();
+                    if (latest != null)
+                        latestSoldToName[g.Key] = latest.SoldtoName!.Trim();
+                }
+            }
+
             // ── Step 3: แปลงหน่วยเป็น KG — วิธีเดียวกับ Comprehensive Report ─────────────
             //    1) Unit เป็นหน่วยน้ำหนักอยู่แล้ว  2) Ms_ProductUnitsOfMeasure (Unit → Base Unit / หน่วยน้ำหนัก)
             //    3) Ms_Product.NetWeight × จำนวน Base Unit   (รหัสหน่วย ISO เช่น BG = BAG ของ SAP)
@@ -1351,7 +1387,10 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
                     BillingDocument = x.BillingDocument,
                     BillingDocumentDate = x.BillingDocumentDate,
                     SoldToParty = x.SoldToParty,
-                    SoldToName = x.SoldToName,
+                    SoldToName = !string.IsNullOrWhiteSpace(x.SoldToParty) &&
+                                 latestSoldToName.TryGetValue(x.SoldToParty.Trim(), out var latestName)
+                        ? latestName
+                        : x.SoldToName,
                     Material = x.Material,
                     MaterialName = x.MaterialName,
                     ProductGroup = x.ProductGroup,

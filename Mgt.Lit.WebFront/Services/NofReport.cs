@@ -49,8 +49,13 @@ public sealed class NofReportService : INofReportService
         var unconverted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // จัด group items → MonthlyQty dict
+        // ✅ 1 แถว = รหัสสินค้า + รหัสลูกค้า (ชื่อต่างกันในบิลแต่รหัสเดียวกัน → รวมเป็นแถวเดียว)
         var rows = apiResult.Items?
-            .GroupBy(x => new { x.Material, x.MaterialName, x.SoldToParty, x.SoldToName })
+            .GroupBy(x => new
+            {
+                Material = (x.Material ?? "").Trim().ToUpperInvariant(),
+                SoldToParty = (x.SoldToParty ?? "").Trim().ToUpperInvariant()
+            })
             .Select(g =>
             {
                 var monthlyQty = new Dictionary<string, decimal>();
@@ -73,12 +78,13 @@ public sealed class NofReportService : INofReportService
                     }
                 }
 
+                var first = g.First();
                 return new NofReportRowDto
                 {
-                    Material = g.Key.Material,
-                    MaterialName = g.Key.MaterialName,
-                    SoldToParty = g.Key.SoldToParty,
-                    SoldToName = g.Key.SoldToName,
+                    Material = first.Material,
+                    MaterialName = g.Select(x => x.MaterialName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? first.MaterialName,
+                    SoldToParty = first.SoldToParty,
+                    SoldToName = g.Select(x => x.SoldToName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? first.SoldToName,
                     MonthlyQty = monthlyQty
                 };
             })
