@@ -10,6 +10,18 @@ namespace Mgt.Lit.WebFront.Auth
                 "admin",
                 StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// UserRole = Admin (เช็กทั้ง ClaimTypes.Role, "userRole" และ "role" — บาง token ไม่ map claim "role" ให้)
+        /// ใช้กับ Sales by Transaction (sub tab ของ Sales Report) ที่เปิดให้เฉพาะ Admin
+        /// </summary>
+        public static bool IsAdminRole(ClaimsPrincipal? user)
+        {
+            var role = user?.FindFirst(ClaimTypes.Role)?.Value
+                ?? user?.FindFirst("userRole")?.Value
+                ?? user?.FindFirst("role")?.Value;
+            return string.Equals(role?.Trim(), "admin", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool HasPageAccess(ClaimsPrincipal? user, int pageNumber)
         {
             if (IsAdmin(user))
@@ -43,7 +55,7 @@ namespace Mgt.Lit.WebFront.Auth
                 "warehouse-stock-material" => HasPageAccess(user, 2),
                 "warehouse-stock-movement" => HasPageAccess(user, 3),
                 "nof-report" => HasPageAccess(user, 4),
-                var p when p.StartsWith("nof-report/") => HasPageAccess(user, 4), // sub tab: Sales by Transaction
+                var p when p.StartsWith("nof-report/") => IsAdminRole(user), // sub tab: Sales by Transaction — เฉพาะ Admin
                 "dashboard" => true,
                 "main" => true,
                 "profile" => true,

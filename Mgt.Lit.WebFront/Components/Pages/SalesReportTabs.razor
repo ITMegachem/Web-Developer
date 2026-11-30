@@ -1,9 +1,13 @@
 ﻿@namespace Mgt.Lit.WebFront.Pages
 @using Microsoft.AspNetCore.Components.Routing
 @inject Mgt.Lit.WebFront.Services.UiState UiState
+@inject Mgt.Lit.WebFront.Auth.AuthState AuthState
 @implements IDisposable
 
 @* Sub tab ของ Sales Report (วางข้างชื่อหน้า): Sales Report | By Salesperson | By Material | By Customer *@
+@* แท็บ Sales by Transaction เปิดให้เฉพาะ UserRole = Admin — ผู้ใช้ทั่วไปเห็นแค่ Sales Report ตามเดิม (ไม่มีแถบแท็บ) *@
+@if (isAdmin)
+{
 <div class="sr-tabs @(Disabled ? "is-disabled" : "")" role="tablist" aria-disabled="@(Disabled ? "true" : "false")"
      title="@(Disabled ? T("Loading") : null)">
     <NavLink href="/nof-report" Match="NavLinkMatch.All" class="sr-tab" ActiveClass="active" tabindex="@(Disabled ? "-1" : null)">
@@ -19,6 +23,7 @@
         <i class="bi bi-buildings me-1"></i> @T("ByCustomer")
     </NavLink>
 </div>
+}
 
 <style>
     .sr-tabs {
@@ -57,7 +62,23 @@
     /// <summary>true = กำลังโหลดข้อมูล → ปิดการกดเปลี่ยนแท็บชั่วคราว</summary>
     [Parameter] public bool Disabled { get; set; }
 
+    private bool isAdmin;
+
     protected override void OnInitialized() => UiState.Changed += OnUiChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        await AuthState.InitializeAsync();   // ไม่โหลดซ้ำถ้าโหลดแล้ว
+        var admin = Mgt.Lit.WebFront.Auth.PermissionHelper.IsAdminRole(AuthState.User)
+                    || string.Equals(AuthState.Permission?.UserRole?.Trim(), "admin", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(AuthState.Permission?.RoleKey?.Trim(), "admin", StringComparison.OrdinalIgnoreCase);
+        if (admin != isAdmin)
+        {
+            isAdmin = admin;
+            StateHasChanged();
+        }
+    }
 
     private void OnUiChanged() => _ = InvokeAsync(StateHasChanged);
 
