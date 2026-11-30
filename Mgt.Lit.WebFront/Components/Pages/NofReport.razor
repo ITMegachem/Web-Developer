@@ -651,23 +651,44 @@
             using var wb = new XLWorkbook();
             var ws = wb.Worksheets.Add("Sales Report");
 
-            // ✅ คอลัมน์ช่วงเวลาตามรูปแบบที่เลือกบนหน้าจอ (รายเดือน yyyy/MM หรือ รายปี yyyy)
-            var exportMonths = all
+            // ── Period columns ────────────────────────────────────────────────────
+            // [HEAD]    ตามรูปแบบที่เลือกบนจอ (Monthly = yyyy/MM, Yearly = yyyy)
+            // [0802638] ใช้ช่วงวันที่ที่ผู้ใช้เลือกเป็นหลัก เพื่อให้ได้คอลัมน์ครบทุกช่วง
+            //           แม้บางช่วงจะไม่มียอดขายเลย แล้วค่อย union กับช่วงที่มีข้อมูลจริง
+            var monthsFromData = all
                 .SelectMany(r => r.MonthlyQty.Keys)
                 .Select(k => viewMode == PeriodMode.Year ? k[..4] : k)
+                .Distinct()
+                .ToList();
+
+            var monthsFromRange = new List<string>();
+            if (DateFrom.HasValue && DateTo.HasValue)
+            {
+                var cursor = new DateTime(DateFrom.Value.Year, DateFrom.Value.Month, 1);
+                var last = new DateTime(DateTo.Value.Year, DateTo.Value.Month, 1);
+                while (cursor <= last)
+                {
+                    var key = cursor.ToString("yyyy/MM");   // รูปแบบเดียวกับ key ของ MonthlyQty
+                    monthsFromRange.Add(viewMode == PeriodMode.Year ? key[..4] : key);
+                    cursor = cursor.AddMonths(1);
+                }
+            }
+
+            var exportMonths = monthsFromRange
+                .Union(monthsFromData)
                 .Distinct()
                 .OrderBy(k => k)
                 .ToList();
 
             // ── Layout ────────────────────────────────────────────────────────────
-            // A = Material Description | B = Customer Name | C.. = ช่วงเวลา (ปี หรือ เดือน ตามที่เลือกบนจอ) | Total
+            // A = Material Description | B = Sold-to party name | C.. = ช่วงเวลา (ปี หรือ เดือน ตามที่เลือกบนจอ) | Total
             const int firstPeriodCol = 3;
             int totalCol = firstPeriodCol + exportMonths.Count;   // คอลัมน์ Total ต่อท้าย
             int lastCol = totalCol;
 
             // ── Header row ────────────────────────────────────────────────────────
             ws.Cell(1, 1).Value = "Material Description";
-            ws.Cell(1, 2).Value = "Customer Name";
+            ws.Cell(1, 2).Value = "Sold-to party name";
             for (int i = 0; i < exportMonths.Count; i++)
                 ws.Cell(1, firstPeriodCol + i).Value = exportMonths[i];   // เช่น 2023, 2024 … หรือ 2026/01 …
             ws.Cell(1, totalCol).Value = "Total";
@@ -680,7 +701,7 @@
 
             // ── Group by Material Description ─────────────────────────────────────
             var groups = all
-                .GroupBy(r => r.MaterialName)
+                .GroupBy(r => r.MaterialName ?? "")
                 .OrderBy(g => g.Key)
                 .ToList();
 
@@ -692,11 +713,12 @@
                 foreach (var r in g.OrderBy(x => x.SoldToName))
                 {
                     ws.Cell(row, 1).Value = r.MaterialName;   // Material Description
-                    ws.Cell(row, 2).Value = r.SoldToName;     // Customer Name
+                    ws.Cell(row, 2).Value = r.SoldToName;     // Sold-to party name
 
                     decimal rowTotal = 0;
                     for (int i = 0; i < exportMonths.Count; i++)
                     {
+                        // GetPeriodQty รองรับทั้งคอลัมน์เดือน (yyyy/MM) และปี (yyyy)
                         var qty = GetPeriodQty(r, exportMonths[i]);
                         ws.Cell(row, firstPeriodCol + i).Value = (double)qty;   // 0 จะแสดงเป็น "-"
                         rowTotal += qty;
@@ -706,7 +728,7 @@
                     row++;
                 }
 
-                // ── Merge Material Description (col A) ของกลุ่มเดียวกัน ──────────
+                // ── Merge Material Description cells (col A) ของกลุ่มนี้ ──────────
                 if (groupStartRow < row - 1)
                     ws.Range(groupStartRow, 1, row - 1, 1).Merge();
 
@@ -715,31 +737,32 @@
             }
 
             // ── Grand Total row ───────────────────────────────────────────────────
-            ws.Cell(row, 1).Value = "Grand Total";
+            ws.Cell(row, 1).Value = "TOTAL";
             ws.Range(row, 1, row, 2).Merge();
 
             decimal grandTotal = 0;
             for (int i = 0; i < exportMonths.Count; i++)
             {
                 var colSum = all.Sum(r => GetPeriodQty(r, exportMonths[i]));
-                ws.Cell(row, firstPeriodCol + i).Value = (double)colSum;
+                ws.Cell(row, firstPeriodCol + i).Value = (double)colSum;   // ✅ ตรงคอลัมน์ช่วงเวลา
                 grandTotal += colSum;
             }
             ws.Cell(row, totalCol).Value = (double)grandTotal;
 
+            // แถวรวม: สีเหลือง [0802638] ครอบเฉพาะช่วงตาราง รวมคอลัมน์ Total [HEAD]
             var gtRange = ws.Range(row, 1, row, lastCol);
             gtRange.Style.Font.Bold = true;
-            gtRange.Style.Fill.BackgroundColor = XLColor.FromArgb(68, 114, 196);
-            gtRange.Style.Font.FontColor = XLColor.White;
+            gtRange.Style.Fill.BackgroundColor = XLColor.FromArgb(255, 235, 59); // yellow
+            gtRange.Style.Font.FontColor = XLColor.Black;
 
-            // ── Number format ─────────────────────────────────────────────────────
+            // ── Number format (คอลัมน์ช่วงเวลา + Total) ──────────────────────────
             // จำนวนเต็ม คั่นหลักพัน, 0 แสดงเป็น "-" (ค่าในเซลล์ยังเป็นค่าจริงครบทศนิยม)
             ws.Range(2, firstPeriodCol, row, lastCol).Style.NumberFormat.Format = "#,##0;-#,##0;\"-\"";
             ws.Range(2, firstPeriodCol, row, lastCol).Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
 
             // ── Column widths ─────────────────────────────────────────────────────
             ws.Column(1).Width = 45; // Material Description
-            ws.Column(2).Width = 55; // Customer Name
+            ws.Column(2).Width = 55; // Sold-to party name
             for (int c = firstPeriodCol; c <= lastCol; c++)
             {
                 ws.Column(c).AdjustToContents();                       // ปี/ตัวเลข → กว้างพอดีเนื้อหา
@@ -750,8 +773,9 @@
             ws.Range(1, 1, row, lastCol).Style.Border.OutsideBorder = XLBorderStyleValues.Thin;
             ws.Range(1, 1, row, lastCol).Style.Border.InsideBorder = XLBorderStyleValues.Hair;
 
-            // ── Freeze header + 2 คอลัมน์แรก ─────────────────────────────────────
-            ws.SheetView.Freeze(1, 2);
+            // ── Freeze header + 2 คอลัมน์แรก ──────────────────────────────────────
+            ws.SheetView.FreezeRows(1);
+            ws.SheetView.FreezeColumns(2);
 
             using var ms = new MemoryStream();
             wb.SaveAs(ms);
@@ -799,10 +823,35 @@
             var result = await NofReportService.GetNofReportAsync(filter);
             if (result.Items == null || !result.Items.Any()) break;
             all.AddRange(result.Items);
-            if (all.Count >= result.TotalItems) break;
             filter.Page++;
+            if (filter.Page > 500) break;   // กัน loop ไม่รู้จบ
         }
-        return all;
+
+        // ✅ รวมแถวซ้ำข้ามหน้า
+        // service group ข้อมูลทีละหน้า ถ้า material+customer เดียวกันถูกตัดคนละหน้า
+        // จะได้ 2 แถวที่มีเดือนไม่ครบ ต้อง merge MonthlyQty เข้าด้วยกันก่อนเขียน Excel
+        return all
+            .GroupBy(r => new { r.Material, r.MaterialName, r.SoldToParty, r.SoldToName })
+            .Select(g =>
+            {
+                var merged = new Dictionary<string, decimal>();
+                foreach (var r in g)
+                    foreach (var kv in r.MonthlyQty)
+                    {
+                        merged.TryGetValue(kv.Key, out var cur);
+                        merged[kv.Key] = cur + kv.Value;
+                    }
+
+                return new NofReportRowDto
+                {
+                    Material = g.Key.Material,
+                    MaterialName = g.Key.MaterialName,
+                    SoldToParty = g.Key.SoldToParty,
+                    SoldToName = g.Key.SoldToName,
+                    MonthlyQty = merged
+                };
+            })
+            .ToList();
     }
 
     // ── i18n ──────────────────────────────────────────────────────────────────
