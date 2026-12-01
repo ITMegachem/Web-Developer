@@ -177,6 +177,15 @@
                                             </NavLink>
                                         </li>
                                     }
+                                    @if (CanSalesByTransaction)
+                                    {
+                                        <li>
+                                            <NavLink href="/sales-by-transaction" class="sub-pill-link">
+                                                <img src="/images/chart-histogram.png" class="sub-icon-img" />
+                                                <span>Sales by Transaction</span>
+                                            </NavLink>
+                                        </li>
+                                    }
                                     @* ── ใน <div class="collapse show" id="mgtMenu"> ── *@
                                     @if (CanPage5)
                                     {
@@ -233,6 +242,13 @@
                                     <NavLink href="/nof-report" class="flyout-item">
                                         <span class="flyout-dot"></span>
                                         @T("Sales Report")
+                                    </NavLink>
+                                }
+                                @if (CanSalesByTransaction)
+                                {
+                                    <NavLink href="/sales-by-transaction" class="flyout-item">
+                                        <span class="flyout-dot"></span>
+                                        Sales by Transaction
                                     </NavLink>
                                 }
                                 @* ── ใน flyout-panel (IsCollapsed) ── *@
@@ -382,7 +398,12 @@
     private bool CanPage5 =>
         IsAdmin || IsCsrDept || IsWarehouseDept || (IsPurchaseDept && IsManager);
     private bool CanPage6 => IsAdmin || IsSalesDept;
-    private bool HasAnyManagementPage => CanPage1 || CanPage2 || CanPage3 || CanPage4 || CanPage5 || CanPage6;
+    // ★ Sales by Transaction (By Salesperson / Material / Customer) — ช่วงแรกเฉพาะฝ่าย IT (UserRole = Admin + Department = IT)
+    private bool CanSalesByTransaction =>
+        PermissionHelper.CanViewSalesByTransaction(AuthState.User,
+            AuthState.Permission?.UserRole, AuthState.Permission?.RoleKey, AuthState.Permission?.Department);
+
+    private bool HasAnyManagementPage => CanPage1 || CanPage2 || CanPage3 || CanPage4 || CanPage5 || CanPage6 || CanSalesByTransaction;
 
     // ── lifecycle ─────────────────────────────────────────────────────────────
 

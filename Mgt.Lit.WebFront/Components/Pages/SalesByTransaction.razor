@@ -1,4 +1,7 @@
 ﻿@namespace Mgt.Lit.WebFront.Pages
+@page "/sales-by-transaction"
+@page "/sales-by-transaction/{View}"
+@* /nof-report/{View} = URL เดิม (ก่อนย้ายไป Sidebar) — redirect ไป /sales-by-transaction/{View} *@
 @page "/nof-report/{View}"
 @layout AppLayout
 @rendermode InteractiveServer
@@ -20,8 +23,8 @@
     @* --- Header --- *@
     <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4 gap-2">
         <div class="d-flex align-items-center flex-wrap gap-3">
-            <h2 class="page-title mb-0">Sales Report</h2>
-            <SalesReportTabs Disabled="isLoading" />
+            <h2 class="page-title mb-0">Sales by Transaction</h2>
+            <SbtTabs Disabled="isLoading" />
         </div>
         <div class="date-badge">@DateTime.Now.ToString("dd MMM yyyy")</div>
     </div>
@@ -431,9 +434,18 @@
     protected override async Task OnParametersSetAsync()
     {
         var v = SbtDimensions.Normalize(View);
+
+        // URL เดิม /nof-report/{View} (ตอนเป็นแท็บในหน้า Sales Report) → ย้ายไป /sales-by-transaction/{View}
+        var path = Nav.ToBaseRelativePath(Nav.Uri);
+        if (path.StartsWith("nof-report/", StringComparison.OrdinalIgnoreCase))
+        {
+            Nav.NavigateTo($"/sales-by-transaction/{v ?? SbtDimensions.Salesperson}", replace: true);
+            return;
+        }
+
         if (v == null)
         {
-            Nav.NavigateTo("/nof-report/salesperson", replace: true);
+            Nav.NavigateTo($"/sales-by-transaction/{SbtDimensions.Salesperson}", replace: true);
             return;
         }
 

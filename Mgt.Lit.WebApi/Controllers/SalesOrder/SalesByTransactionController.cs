@@ -18,7 +18,7 @@ namespace Mgt.Lit.WebApi.Controllers.SalesOrder
     //   ผู้รับผิดชอบปัจจุบัน      = SalesEmployeeBP → ใช้กรอง/แสดงผู้ดูแลต่อ
     // ★ อ่านผ่าน SqlQueryRaw + model แยก (MgtSaleTxnRow) ไม่แก้ entity MGT_Sale ที่ Dashboard ทุกหน้าใช้ร่วมกัน
     //   ถ้าคอลัมน์ใน SELECT ไม่มีจริง จะพังเฉพาะรายงานนี้ ไม่กระทบหน้าอื่น
-    // ★ สิทธิ์: เฉพาะ UserRole = Admin + Page1Access + DataScope ตาม View_UserPermission
+    // ★ สิทธิ์: ช่วงแรกเฉพาะฝ่าย IT (UserRole = Admin + Department = IT) + Page1Access + DataScope ตาม View_UserPermission
     //   Own scope = เห็นรายการที่ตัวเองเป็นคนขาย (TX) หรือเป็นผู้ดูแลปัจจุบัน (BP)
     //   Cost / GP / GP% ซ่อนเมื่อ CanViewCost = false (แบบเดียวกับ Comprehensive Report)
     // ─────────────────────────────────────────────────────────────────────────────
@@ -64,7 +64,7 @@ FROM dbo.MGT_Sale S";
             var permission = await GetCurrentPermissionAsync();
             if (permission == null) return Unauthorized();
             if (!permission.Page1Access) return Forbid();
-            if (!IsAdminUser(permission)) return Forbid();   // เฉพาะ UserRole = Admin
+            if (!IsAdminUser(permission)) return Forbid();   // เฉพาะ Admin + Department = IT
 
             var groupBy = SbtDimensions.Normalize(request.GroupBy);
             if (groupBy == null) return BadRequest("groupBy must be salesperson | material | customer");
@@ -173,7 +173,7 @@ FROM dbo.MGT_Sale S";
             var permission = await GetCurrentPermissionAsync();
             if (permission == null) return Unauthorized();
             if (!permission.Page1Access) return Forbid();
-            if (!IsAdminUser(permission)) return Forbid();   // เฉพาะ UserRole = Admin
+            if (!IsAdminUser(permission)) return Forbid();   // เฉพาะ Admin + Department = IT
 
             var page = Math.Max(1, request.Page);
             var pageSize = Math.Clamp(request.PageSize, 1, MaxPageSize);
@@ -242,7 +242,7 @@ FROM dbo.MGT_Sale S";
             var permission = await GetCurrentPermissionAsync();
             if (permission == null) return Unauthorized();
             if (!permission.Page1Access) return Forbid();
-            if (!IsAdminUser(permission)) return Forbid();   // เฉพาะ UserRole = Admin
+            if (!IsAdminUser(permission)) return Forbid();   // เฉพาะ Admin + Department = IT
 
             _context.Database.SetCommandTimeout(120);
 
@@ -550,13 +550,19 @@ FROM dbo.MGT_Sale S";
             return DataScopes.Own;
         }
 
-        /// <summary>Sales by Transaction เปิดให้เฉพาะ UserRole = Admin</summary>
+        /// <summary>
+        /// Sales by Transaction — ช่วงแรกเปิดให้เฉพาะฝ่าย IT: UserRole = Admin และ Department = IT
+        /// (ต้องตรงกับ PermissionHelper.CanViewSalesByTransaction ฝั่ง WebFront)
+        /// </summary>
         private bool IsAdminUser(View_UserPermission permission)
         {
-            static bool IsAdmin(string? v) => string.Equals(v?.Trim(), "admin", StringComparison.OrdinalIgnoreCase);
-            return IsAdmin(permission.UserRole)
-                || IsAdmin(permission.RoleKey)
-                || IsAdmin(User.FindFirst(ClaimTypes.Role)?.Value);
+            static bool Is(string? v, string expected) => string.Equals(v?.Trim(), expected, StringComparison.OrdinalIgnoreCase);
+            var admin = Is(permission.UserRole, "admin")
+                || Is(permission.RoleKey, "admin")
+                || Is(User.FindFirst(ClaimTypes.Role)?.Value, "admin");
+            var it = Is(permission.Department, "IT")
+                || Is(User.FindFirst("Department")?.Value, "IT");
+            return admin && it;
         }
 
         private static string NormalizeKey(string? value) => value?.Trim().ToUpperInvariant() ?? string.Empty;
