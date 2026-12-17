@@ -83,7 +83,8 @@ namespace Mgt.Lit.Core.Data
             modelBuilder.Entity<MsUserCompany>().ToTable("Ms_UserCompany");
             modelBuilder.Entity<MsUserPermissionOverride>().HasKey(x => x.UserID);
             modelBuilder.Entity<MsUserPermissionOverride>().ToTable("Ms_UserPermissionOverride", "dbo");
-            modelBuilder.Entity<MsUser>().ToTable("Ms_User");
+            modelBuilder.Entity<MsUser>().ToTable("Ms_User",
+    tb => tb.HasTrigger("tr_OcrPasswordChanged"));
             modelBuilder.Entity<ActivityLog>().ToTable("ActivityLog");
             modelBuilder.Entity<ErrorLog>().ToTable("ErrorLog");
             modelBuilder.Entity<Entities.RefreshToken>().ToTable("RefreshTokens", "dbo");

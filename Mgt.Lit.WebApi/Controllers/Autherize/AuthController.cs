@@ -41,14 +41,36 @@ namespace Mgt.Lit.WebApi.Controllers
         {
             Console.WriteLine("API LOGIN: " + dto.Username);
 
-            var user = await _userRepo.LoginAsync(dto.Username, dto.Password);
-            if (user == null)
+            var ip = GetClientIp();
+            var lockSeconds = await GetLoginLockSecondsAsync(dto.Username ?? "", ip);
+            if (lockSeconds > 0)
             {
                 await WriteLoginLogAsync("PASSWORD", false,
-                    username: dto.Username,
-                    failReason: "Invalid username or password");
-                return Unauthorized("Invalid username or password");
+                    username: dto.Username, failReason: "LOCKED");
+
+                Response.Headers.RetryAfter = lockSeconds.ToString();
+                return StatusCode(StatusCodes.Status423Locked, new
+                {
+                    code = "LOCKED",
+                    message = $"กรอกรหัสผ่านผิดหลายครั้งเกินกำหนด ระบบระงับการเข้าสู่ระบบชั่วคราวเพื่อความปลอดภัย\n" +
+          $"กรุณารออีก {Math.Ceiling(lockSeconds / 60.0)} นาที หรือกด \"Change password\" เพื่อขอรีเซ็ตรหัสผ่านจากฝ่าย IT",
+                    retryAfterSeconds = lockSeconds
+                });
             }
+
+            // ด่าน 2 — มี username นี้อยู่จริงไหม
+            var exists = await _context.MsUsers.AsNoTracking()
+                .AnyAsync(u => u.Username == dto.Username && u.IsActive);
+
+            if (!exists)
+                return await FailLoginAsync(dto.Username ?? "", ip, "USER_NOT_FOUND",
+                    "ไม่พบรหัสผู้ใช้งานนี้ในระบบ กรุณาตรวจสอบอีกครั้ง");
+
+            // ด่าน 3 — รหัสผ่านถูกไหม
+            var user = await _userRepo.LoginAsync(dto.Username, dto.Password);
+            if (user == null)
+                return await FailLoginAsync(dto.Username ?? "", ip, "WRONG_PASSWORD",
+                    "รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง");
 
             user.TokenVersion = Guid.NewGuid().ToString();
             await _context.SaveChangesAsync();
@@ -823,6 +845,77 @@ namespace Mgt.Lit.WebApi.Controllers
             {
                 // ห้ามให้การเขียน log ทำให้ Login พัง
                 Console.WriteLine("LOGIN LOG WRITE FAILED: " + ex.Message);
+            }
+        }
+        // ── Login lockout ────────────────────────────────────────────────
+        private const int LockWindowMinutes = 15;   // หน้าต่างเวลาที่นับย้อนหลัง
+        private const int MaxFailsPerIp = 3;    // ผิดกี่ครั้งจาก IP เดียวกัน → ล็อค
+        private const int MaxFailsPerUser = 10;   // ผิดรวมทุก IP → ล็อค (กันโจมตีแบบกระจาย)
+
+        private string GetClientIp() =>
+            Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim()
+            ?? HttpContext.Connection.RemoteIpAddress?.ToString()
+            ?? "-";
+
+        /// <summary>คืนจำนวนวินาทีที่ยังถูกล็อคอยู่ (0 = ไม่ถูกล็อค)</summary>
+        /// <summary>
+        /// บันทึก login ที่ล้มเหลว แล้วเช็กซ้ำทันที — ถ้าครั้งนี้คือครั้งที่ทำให้ครบโควต้า
+        /// จะตอบ 423 เลย ไม่ต้องรอให้ user กดอีกครั้ง
+        /// </summary>
+        private async Task<IActionResult> FailLoginAsync(
+            string username, string ip, string code, string message)
+        {
+            await WriteLoginLogAsync("PASSWORD", false, username: username, failReason: code);
+
+            var secs = await GetLoginLockSecondsAsync(username, ip);
+            if (secs > 0)
+            {
+                Response.Headers.RetryAfter = secs.ToString();
+                return StatusCode(StatusCodes.Status423Locked, new
+                {
+                    code = "LOCKED",
+                    message = $"กรอกข้อมูลผิดครบ {MaxFailsPerIp} ครั้ง "
+                            + "ระบบระงับการเข้าสู่ระบบชั่วคราวเพื่อความปลอดภัย",
+                    retryAfterSeconds = secs
+                });
+            }
+
+            return Unauthorized(new { code, message });
+        }
+
+        private async Task<int> GetLoginLockSecondsAsync(string username, string ip)
+        {
+            try
+            {
+                var rows = await _context.Database.SqlQuery<int>($@"
+SELECT ISNULL((
+    SELECT TOP 1 DATEDIFF(SECOND, GETDATE(),
+                          DATEADD(MINUTE, {LockWindowMinutes}, x.LastFail))
+    FROM (
+        SELECT MAX(LoginAt) AS LastFail,
+               SUM(CASE WHEN IpAddress = {ip} THEN 1 ELSE 0 END) AS IpFails,
+               COUNT(*) AS UserFails
+        FROM dbo.Log_UserLogin
+        WHERE Username    = {username}
+          AND IsSuccess   = 0
+          AND LoginMethod = 'PASSWORD'
+          AND ISNULL(FailReason,'') <> 'LOCKED'
+          AND LoginAt >= DATEADD(MINUTE, -{LockWindowMinutes}, GETDATE())
+          AND LoginAt >  ISNULL((SELECT MAX(LoginAt) FROM dbo.Log_UserLogin
+                                 WHERE Username = {username} AND IsSuccess = 1),
+                                '19000101')
+    ) x
+    WHERE x.IpFails >= {MaxFailsPerIp} OR x.UserFails >= {MaxFailsPerUser}
+), 0) AS Value").ToListAsync();
+
+                var secs = rows.FirstOrDefault();
+                return secs > 0 ? secs : 0;
+            }
+            catch (Exception ex)
+            {
+                // DB มีปัญหา → ไม่ล็อค ดีกว่าทำให้ทุกคนเข้าไม่ได้
+                Console.WriteLine("LOCKOUT CHECK FAILED: " + ex.Message);
+                return 0;
             }
         }
 

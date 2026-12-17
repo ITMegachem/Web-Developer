@@ -62,7 +62,6 @@ public class AuthService
         await _storage.SetAsync("refreshToken", rt);
         Console.WriteLine("[AuthService] refreshToken saved to storage");
     }
-
     // เก็บข้อมูล login ทั้งชุด + session cookie แล้ว rebuild AuthState
     private async Task StoreLoginAsync(LoginResponseDto result, HttpResponseMessage response, bool rememberMe)
     {
@@ -98,8 +97,43 @@ public class AuthService
     {
         var response = await _http.PostAsJsonAsync("api/member/login", req);
 
+        // 401 — username ไม่มี หรือรหัสผ่านผิด (API บอกมาว่าเคสไหน)
         if (response.StatusCode == HttpStatusCode.Unauthorized)
-            return null;
+        {
+            string msg  = "Username หรือ Password ไม่ถูกต้อง";
+            string code = "INVALID";
+            try
+            {
+                var err = await response.Content.ReadFromJsonAsync<ApiErrorBody>();
+                if (!string.IsNullOrWhiteSpace(err?.Message)) msg  = err!.Message!;
+                if (!string.IsNullOrWhiteSpace(err?.Code))    code = err!.Code!;
+            }
+            catch { /* อ่าน body ไม่ได้ก็ใช้ข้อความสำรอง */ }
+
+            throw new LoginFailedException(msg, code);
+        }
+
+        // 423 — ถูกระงับชั่วคราวจากการกรอกผิดครบโควต้า
+        if ((int)response.StatusCode == 423)
+        {
+            string? msg = null;
+            int secs = 0;
+            try
+            {
+                var body = await response.Content.ReadFromJsonAsync<LockedBody>();
+                msg = body?.Message;
+                secs = body?.RetryAfterSeconds ?? 0;
+            }
+            catch { /* อ่าน body ไม่ได้ก็ใช้ข้อความสำรอง */ }
+
+            if (string.IsNullOrWhiteSpace(msg))
+            {
+                var mins = secs > 0 ? (int)Math.Ceiling(secs / 60.0) : 15;
+                msg = $"กรอกรหัสผ่านผิดหลายครั้งเกินกำหนด ระบบระงับการเข้าสู่ระบบชั่วคราว "
+                    + $"กรุณารออีกประมาณ {mins} นาที แล้วลองใหม่";
+            }
+            throw new LoginLockedException(msg, secs);
+        }
 
         response.EnsureSuccessStatusCode();
 
@@ -110,6 +144,18 @@ public class AuthService
 
         await StoreLoginAsync(result, response, rememberMe);
         return result;
+    }
+    private sealed class LockedBody
+    {
+        public string? Code { get; set; }
+        public string? Message { get; set; }
+        public int RetryAfterSeconds { get; set; }
+    }
+
+    private sealed class ApiErrorBody
+    {
+        public string? Code { get; set; }
+        public string? Message { get; set; }
     }
 
     public async Task<RefreshResponseDto?> RefreshAsync()
@@ -258,4 +304,28 @@ public class AuthService
         await StoreLoginAsync(result, response, rememberMe: false);
         return result;
     }
+}
+
+// ───────────────────────────────────────────────────────────────
+// โยนเมื่อ API ตอบ 423 Locked — กรอกผิดครบโควต้า ถูกระงับชั่วคราว
+// ───────────────────────────────────────────────────────────────
+public class LoginLockedException : Exception
+{
+    public int RetryAfterSeconds { get; }
+
+    public LoginLockedException(string message, int retryAfterSeconds)
+        : base(message)
+        => RetryAfterSeconds = retryAfterSeconds;
+}
+
+// ───────────────────────────────────────────────────────────────
+// โยนเมื่อ API ตอบ 401 — Code = USER_NOT_FOUND | WRONG_PASSWORD | INVALID
+// ───────────────────────────────────────────────────────────────
+public class LoginFailedException : Exception
+{
+    public string Code { get; }
+
+    public LoginFailedException(string message, string code)
+        : base(message)
+        => Code = code;
 }

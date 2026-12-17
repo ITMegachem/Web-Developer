@@ -1,5 +1,7 @@
 ﻿// AuthTokenHandler.cs
 using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -31,11 +33,25 @@ public class AuthTokenHandler : DelegatingHandler
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
+        // ★ buffer body ไว้ก่อนส่ง — หลัง SendAsync ครั้งแรก HttpClient จะ dispose content ทิ้ง
+        //   ถ้าไปอ่านซ้ำตอน retry จะได้ ObjectDisposedException (Cannot access a closed Stream)
+        byte[]? bodyBytes = null;
+        List<KeyValuePair<string, IEnumerable<string>>>? contentHeaders = null;
+        if (request.Content != null)
+        {
+            bodyBytes = await request.Content.ReadAsByteArrayAsync(cancellationToken);
+            contentHeaders = request.Content.Headers
+                .Select(h => new KeyValuePair<string, IEnumerable<string>>(h.Key, h.Value.ToList()))
+                .ToList();
+        }
+
         AttachToken(request, _auth.Token);
 
         var response = await base.SendAsync(request, cancellationToken);
 
-        if (response.StatusCode != HttpStatusCode.Unauthorized)
+        // ★ 401 จาก endpoint ของ auth = credential ผิด ไม่ใช่ token หมดอายุ → ห้าม refresh/retry
+        //   ไม่งั้น "รหัสผ่านผิด" จะถูกเข้าใจผิดว่า token หมดอายุ แล้วยิง login ซ้ำ
+        if (response.StatusCode != HttpStatusCode.Unauthorized || IsAuthEndpoint(request))
             return response;
 
         Console.WriteLine("[AuthTokenHandler] Got 401 → Starting refresh...");
@@ -46,10 +62,24 @@ public class AuthTokenHandler : DelegatingHandler
             return response;
 
         Console.WriteLine("[AuthTokenHandler] Retrying request with new token...");
-        using var retryRequest = await CloneRequestAsync(request);
+        using var retryRequest = CloneRequest(request, bodyBytes, contentHeaders);
         AttachToken(retryRequest, _auth.Token);
 
         return await base.SendAsync(retryRequest, cancellationToken);
+    }
+
+    /// <summary>
+    /// endpoint ที่ตอบ 401 เพราะ "ข้อมูลที่กรอกผิด" ไม่ใช่ "token หมดอายุ"
+    /// — ต้องปล่อย response กลับไปตรง ๆ ให้ชั้นบนอ่าน body เอง
+    /// </summary>
+    private static bool IsAuthEndpoint(HttpRequestMessage request)
+    {
+        var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+        return path.EndsWith("/member/login", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/member/refresh-explicit", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/member/microsoft-callback", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/member/microsoft-login-url", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/member/logout", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<bool> RefreshWithQueueAsync(CancellationToken cancellationToken)
@@ -123,7 +153,10 @@ public class AuthTokenHandler : DelegatingHandler
                 new AuthenticationHeaderValue("Bearer", token);
     }
 
-    private static async Task<HttpRequestMessage> CloneRequestAsync(HttpRequestMessage original)
+    private static HttpRequestMessage CloneRequest(
+        HttpRequestMessage original,
+        byte[]? bodyBytes,
+        List<KeyValuePair<string, IEnumerable<string>>>? contentHeaders)
     {
         var clone = new HttpRequestMessage(original.Method, original.RequestUri);
 
@@ -133,13 +166,15 @@ public class AuthTokenHandler : DelegatingHandler
             clone.Headers.TryAddWithoutValidation(header.Key, header.Value);
         }
 
-        if (original.Content != null)
+        if (bodyBytes != null)
         {
-            var bytes = await original.Content.ReadAsByteArrayAsync();
-            clone.Content = new ByteArrayContent(bytes);
+            clone.Content = new ByteArrayContent(bodyBytes);
 
-            foreach (var header in original.Content.Headers)
-                clone.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            if (contentHeaders != null)
+            {
+                foreach (var h in contentHeaders)
+                    clone.Content.Headers.TryAddWithoutValidation(h.Key, h.Value);
+            }
         }
 
         return clone;

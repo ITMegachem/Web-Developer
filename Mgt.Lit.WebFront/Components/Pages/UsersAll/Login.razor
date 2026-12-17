@@ -147,11 +147,13 @@ else
                             <input type="checkbox" @bind="rememberMe" />
                             <span>Remember me</span>
                         </label>
-                        <a href="/settings" class="change-password-link">Change password</a>
+                        <a href="https://outlook.office.com/mail/deeplink/compose?to=it@megachem.co.th&subject=[MGT BI] ขอรีเซ็ตรหัสผ่าน&body=เรียน IT%0A%0Aรหัสพนักงาน: %0Aชื่อ-สกุล: %0Aแผนก: %0A%0Aขอความอนุเคราะห์รีเซ็ตรหัสผ่าน MGT BI Dashboard"
+                           target="_blank" rel="noopener"
+                           class="change-password-link">Change password</a>
                     </div>
 
                      <div class="btn-wrap">
-                        <button class="btn-login" @onclick="DoLogin" disabled="@isLoading">
+                        <button class="btn-login" @onclick="DoLogin" disabled="@(isLoading || lockSecondsLeft > 0)">
                             @if (isLoading)
                             {
                                 <span class="spin-ring"></span>
@@ -281,16 +283,52 @@ else
             await JS.InvokeVoidAsync("sessionStorage.setItem", "ep", password);
             Nav.NavigateTo("/Main", forceLoad: true);
         }
-        catch (Exception ex)
+        catch (LoginLockedException ex)
         {
+            alertType = "warning";
+            alertMessage = ex.Message;
+            showAlert = true;
+            lockSecondsLeft = ex.RetryAfterSeconds;
+            if (lockSecondsLeft > 0) _ = RunLockCountdownAsync();
+        }
+        catch (LoginFailedException ex)
+        {
+            // "ไม่พบรหัสผู้ใช้งานนี้..." หรือ "รหัสผ่านไม่ถูกต้อง..."
             alertType = "danger";
             alertMessage = ex.Message;
             showAlert = true;
         }
+        catch (Exception ex)
+        {
+            // ไม่โชว์ ex.Message ดิบให้ user — ทั้งอ่านไม่รู้เรื่องและเผยข้อมูลระบบ
+            Console.WriteLine("[Login] " + ex);     // เก็บของจริงไว้ใน log
+            alertType = "danger";
+            alertMessage = "ไม่สามารถเข้าสู่ระบบได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง "
+                         + "หากยังพบปัญหา กรุณาติดต่อฝ่าย IT";
+            showAlert = true;
+        }
+
         finally
         {
             isLoading = false;
         }
+    }
+
+    int lockSecondsLeft = 0;
+
+    async Task RunLockCountdownAsync()
+    {
+        while (lockSecondsLeft > 0)
+        {
+            alertMessage = $"กรอกรหัสผ่านผิดหลายครั้ง ระบบระงับการเข้าสู่ระบบชั่วคราว "
+                         + $"— ลองใหม่ได้ในอีก {lockSecondsLeft / 60:00}:{lockSecondsLeft % 60:00} นาที";
+            await InvokeAsync(StateHasChanged);
+            await Task.Delay(1000);
+            lockSecondsLeft--;
+        }
+        showAlert = false;
+        alertMessage = "";
+        await InvokeAsync(StateHasChanged);
     }
     async Task LoginWithMicrosoft()
     {
@@ -311,4 +349,5 @@ else
             isLoading = false;
         }
     }
+    
 }
